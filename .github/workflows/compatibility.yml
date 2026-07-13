@@ -1,0 +1,58 @@
+name: compatibility
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  postgres-16:
+    name: PostgreSQL 16 / pgvector ${{ matrix.pgvector }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pgvector:
+          - "0.8.0"
+          - "0.8.5"
+
+    steps:
+      - name: Check out pgvector_hypo
+        uses: actions/checkout@v4
+
+      - name: Install PostgreSQL 16
+        uses: ankane/setup-postgres@v1
+        with:
+          postgres-version: 16
+          dev-files: true
+
+      - name: Check out pgvector
+        uses: actions/checkout@v4
+        with:
+          repository: pgvector/pgvector
+          ref: v${{ matrix.pgvector }}
+          path: pgvector
+
+      - name: Build and install pgvector
+        working-directory: pgvector
+        run: |
+          PG_CONFIG="$(command -v pg_config)"
+          export PG_CONFIG
+          make
+          sudo --preserve-env=PG_CONFIG make install
+
+      - name: Build and install pgvector_hypo
+        run: |
+          PG_CONFIG="$(command -v pg_config)"
+          export PG_CONFIG
+          make
+          sudo --preserve-env=PG_CONFIG make install
+
+      - name: Run regression tests
+        run: make installcheck
+
+      - name: Show regression differences
+        if: failure()
+        run: test ! -f regression.diffs || cat regression.diffs
