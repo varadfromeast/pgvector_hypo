@@ -53,6 +53,18 @@ jobs:
       - name: Run regression tests
         run: make installcheck
 
+      - name: Run application contract
+        run: |
+          createdb pgvector_hypo_appcheck
+          psql -d pgvector_hypo_appcheck -c 'CREATE EXTENSION vector'
+          psql -d pgvector_hypo_appcheck -c 'CREATE EXTENSION pgvector_hypo'
+          python3 -m venv /tmp/pgvector-hypo-appcheck
+          /tmp/pgvector-hypo-appcheck/bin/pip install \
+            -r test/application/requirements.txt
+          make appcheck \
+            APP_DSN=postgresql:///pgvector_hypo_appcheck \
+            APP_PYTHON=/tmp/pgvector-hypo-appcheck/bin/python
+
       - name: Show regression differences
         if: failure()
         run: test ! -f regression.diffs || cat regression.diffs

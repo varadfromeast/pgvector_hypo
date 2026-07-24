@@ -1,11 +1,18 @@
 # pgvector_hypo
 
+[![Compatibility](https://github.com/varadfromeast/pgvector_hypo/actions/workflows/compatibility.yml/badge.svg)](https://github.com/varadfromeast/pgvector_hypo/actions/workflows/compatibility.yml)
+
 `pgvector_hypo` is a PostgreSQL extension for testing hypothetical pgvector
 IVFFlat indexes in `EXPLAIN` without building a physical index.
 
 This is intentionally modeled after HypoPG, but scoped to pgvector. Like
 HypoPG, it registers session-local virtual indexes, injects them into the
 planner only for plain `EXPLAIN`, and shows a fake index name in the plan.
+
+> [!IMPORTANT]
+> This is an experimental `0.1.0` release for PostgreSQL 16 and pgvector
+> 0.8.x. A hypothetical plan predicts planner preference; it does not predict
+> query latency, recall, build time, or production performance.
 
 ## User Workflow
 
@@ -42,12 +49,6 @@ matches HypoPG's shape: pass a `CREATE INDEX` statement to a function.
 SELECT * FROM pgvector_hypo_create_index(
     'CREATE INDEX ON items USING ivfflat (embedding vector_l2_ops) WITH (lists = 100)'
 );
-```
-
-The lower-level structured helper is also available:
-
-```sql
-SELECT pgvector_hypo_add_ivfflat('items'::regclass, 'embedding', 100, 'vector_l2_ops');
 ```
 
 Run the same plain `EXPLAIN` again:
@@ -151,14 +152,23 @@ Not supported yet:
 
 ## Build
 
+Install PostgreSQL 16 server development files and pgvector 0.8.x for the same
+PostgreSQL installation, then run:
+
 ```bash
-make
-make install
-make installcheck
+make PG_CONFIG=/path/to/postgresql-16/bin/pg_config
+sudo make install PG_CONFIG=/path/to/postgresql-16/bin/pg_config
+make installcheck PG_CONFIG=/path/to/postgresql-16/bin/pg_config
 ```
 
 The regression test expects `pgvector` to be installed in the same PostgreSQL
 installation.
+
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the validation expected with a
+change. Report security issues through the private process in
+[SECURITY.md](SECURITY.md).
 
 For production-shaped validation against public vector datasets, physical
 IVFFlat indexes, filters, NULLs, and partitions, follow the
@@ -166,3 +176,8 @@ IVFFlat indexes, filters, NULLs, and partitions, follow the
 
 For a five-minute end-user check, follow the
 [user smoke test](docs/user-testing.md).
+
+For the full implementation and application mental model, read
+[how pgvector_hypo works](docs/how-pgvector-hypo-works.md). A fast two-connection
+application contract check is available through `make appcheck`; see its
+[instructions](test/application/README.md).

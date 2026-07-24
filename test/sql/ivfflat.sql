@@ -239,11 +239,10 @@ WHERE h.tableoid = 'partitioned_items'::regclass;
 
 CREATE TABLE mutable_items (embedding vector(3));
 
-SELECT pgvector_hypo_add_ivfflat(
-    'mutable_items'::regclass,
-    'embedding',
-    10,
-    'vector_l2_ops'
+SELECT *
+FROM pgvector_hypo_create_index(
+    'CREATE INDEX ON mutable_items USING ivfflat '
+    '(embedding vector_l2_ops) WITH (lists = 10)'
 );
 
 ALTER TABLE mutable_items

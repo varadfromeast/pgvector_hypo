@@ -10,5 +10,6 @@
 /regression.out
 /tmp_check/
 /artifacts/
+/.agy-bridge-artifacts/
 __pycache__/
 *.py[cod]

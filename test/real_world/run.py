@@ -18,6 +18,10 @@ from typing import Any, Iterable
 import h5py
 import psycopg
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from planner_evidence import compare_plans, configure_planner
+
 
 SCHEMA = "pgvector_hypo_real_world"
 
@@ -201,8 +205,7 @@ def configure_connection(connection: psycopg.Connection[Any]) -> None:
         "work_mem": "64MB",
     }
     with connection.cursor() as cursor:
-        for name, value in settings.items():
-            cursor.execute("SELECT set_config(%s, %s, false)", (name, value))
+        configure_planner(cursor, settings)
 
 
 def prepare_database(connection: psycopg.Connection[Any]) -> None:
@@ -272,27 +275,6 @@ def explain(
     if isinstance(document, str):
         document = json.loads(document)
     return document[0]["Plan"]
-
-
-def walk_plan(plan: dict[str, Any]) -> Iterable[dict[str, Any]]:
-    yield plan
-    for child in plan.get("Plans", []):
-        yield from walk_plan(child)
-
-
-def plan_identity(plan: dict[str, Any]) -> tuple[bool, str]:
-    scans = [
-        node
-        for node in walk_plan(plan)
-        if "Scan" in str(node.get("Node Type", ""))
-    ]
-    uses_ivfflat = any(
-        "pgvector_hypo" in str(node.get("Index Name", ""))
-        or "physical_ivfflat" in str(node.get("Index Name", ""))
-        for node in scans
-    )
-    node_name = scans[0].get("Node Type", plan.get("Node Type", "unknown"))
-    return uses_ivfflat, str(node_name)
 
 
 def relative_error(expected: float, actual: float) -> float:
@@ -408,9 +390,13 @@ def run_dataset(
                         hypothetical_plan = explain(
                             cursor, spec, query_vector, filter_name, limit
                         )
-                        physical_uses, physical_node = plan_identity(physical_plan)
-                        hypothetical_uses, hypothetical_node = plan_identity(
-                            hypothetical_plan
+                        comparison = compare_plans(
+                            physical_plan,
+                            hypothetical_plan,
+                            index_markers=(
+                                "physical_ivfflat",
+                                "pgvector_hypo",
+                            ),
                         )
                         plans.append(
                             PlanObservation(
@@ -419,11 +405,15 @@ def run_dataset(
                                 probes=probes,
                                 limit=limit,
                                 filter_name=filter_name,
-                                physical_uses_ivfflat=physical_uses,
-                                hypothetical_uses_ivfflat=hypothetical_uses,
-                                plan_agrees=physical_uses == hypothetical_uses,
-                                physical_node=physical_node,
-                                hypothetical_node=hypothetical_node,
+                                physical_uses_ivfflat=(
+                                    comparison.expected.uses_index
+                                ),
+                                hypothetical_uses_ivfflat=(
+                                    comparison.actual.uses_index
+                                ),
+                                plan_agrees=comparison.agrees,
+                                physical_node=comparison.expected.scan_node,
+                                hypothetical_node=comparison.actual.scan_node,
                                 physical_startup_cost=float(
                                     physical_plan["Startup Cost"]
                                 ),
