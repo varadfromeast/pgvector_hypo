@@ -65,6 +65,7 @@ sequenceDiagram
     SQL->>Reg: registration_from_sql(sql)
     Reg->>Parser: parse and transform IndexStmt
     Parser-->>Reg: relation, column, opclass, options
+    Reg->>Reg: create per-attempt child memory context
     Reg->>Model: ivfflat_model_create(...)
     Model->>Type: resolve column type + opclass input type
     Type-->>Model: vector or halfvec policy
@@ -72,14 +73,16 @@ sequenceDiagram
     Model-->>Reg: registration-time model + page estimate
     Reg->>Reg: allocate checked fake OID
     Reg->>Model: ivfflat_model_assign_identity(model, oid)
-    Reg->>Reg: retain model in backend memory context
+    Reg->>Reg: commit ordered registration metadata
     Reg-->>SQL: RegistrationResult
+    Note over Reg,Model: Any error after child creation deletes only the attempt context
     SQL-->>User: indexrelid, indexname
 ```
 
-No catalog row or relation file is created. The retained model lives in the
-current PostgreSQL backend's registration memory context, so it is session-local
-rather than transaction-local.
+No catalog row or relation file is created. Each retained model lives in its own
+child of the current backend's registration context, so it is session-local
+rather than transaction-local. Failed attempts delete their child atomically;
+drop deletes one child; reset clears the parent and every child.
 
 ### Planning a safe plain `EXPLAIN`
 
@@ -105,9 +108,10 @@ sequenceDiagram
     Hook->>Safe: admits_candidate(enabled)?
     Safe-->>Hook: true only for top-level plain EXPLAIN
     Hook->>Reg: registration_add_relation_indexes(relation, rel, oid)
+    Reg->>Reg: derive partition ancestry once for this relation
 
-    loop each matching registration
-        Reg->>Model: matches_relation + can_model_relation
+    loop each matching registration in stable order
+        Reg->>Model: matches_relation(ancestry) + can_model_relation
         Model->>Type: validate leaf type and typmod
         Reg->>Model: ivfflat_model_make_index(...)
         Model-->>Reg: synthetic IndexOptInfo
@@ -188,6 +192,10 @@ It intentionally does not know `IvfflatModel` internals.
 | `pgvector_hypo_get_relation_info()` | `get_relation_info_hook` | Requests synthetic indexes only when candidate admission succeeds. |
 | `pgvector_hypo_get_index_name()` | `explain_get_index_name_hook` | Maps an admitted fake OID to its readable hypothetical name. |
 
+The EXPLAIN-name adapter checks `planning_safety_admits_name()` before requesting
+a registry lookup. Ineligible contexts therefore preserve previous-hook fallback
+without touching Registration.
+
 `return_registration_result()` and `put_registration_info()` are local
 presentation helpers. They are not interfaces consumed by other source files.
 
@@ -221,7 +229,7 @@ A statement is not plain when `ANALYZE` is true or the explained statement is
 
 Registration is the owner of session-local hypothetical definitions. It hides:
 
-- the backend memory context and model list;
+- the backend parent context, per-registration child contexts, and ordered list;
 - SQL parsing and transformed `IndexStmt` validation;
 - `lists` option parsing;
 - fake-OID allocation and catalog collision checks;
@@ -246,11 +254,11 @@ or registry list.
 
 | Interface | Caller | Current use |
 |---|---|---|
-| `registration_initialize()` | `_PG_init()` and registration path | Creates the session-lifetime memory context lazily. |
-| `registration_from_sql(sql)` | SQL create adapter | Parses one supported `CREATE INDEX`, creates a model, allocates identity, and retains it. |
+| `registration_initialize()` | `_PG_init()` and registration path | Creates the session parent context lazily. |
+| `registration_from_sql(sql)` | SQL create adapter | Parses one supported `CREATE INDEX`, builds a model in an atomic child context, allocates identity, and commits ordered metadata. |
 | `registration_name(indexoid)` | EXPLAIN-name adapter | Returns the registered display name for a fake OID, or `NULL`. |
-| `registration_drop(indexoid)` | SQL drop adapter | Deletes and destroys one model; returns whether it existed. |
-| `registration_reset()` | SQL reset adapter and evidence workflows | Clears the memory context, registry, and fake-OID cursor. |
+| `registration_drop(indexoid)` | SQL drop adapter | Unlinks one registration and deletes its child context; returns whether it existed. |
+| `registration_reset()` | SQL reset adapter and evidence workflows | Clears the parent context, ordered list, and fake-OID cursor. |
 | `registration_visit(visitor, context)` | SQL list adapter | Presents each registration without exposing registry representation. |
 | `registration_add_relation_indexes(relation, rel, relid)` | Relation-info hook | Derives and appends matching synthetic planner candidates. |
 
@@ -258,8 +266,14 @@ or registry list.
 
 `registration_costestimate()` is the PostgreSQL cost adapter attached to every
 synthetic `IndexOptInfo`. PostgreSQL supplies only the `IndexPath`; Registration
-uses `path->indexinfo->indexoid` to recover the owned model, then delegates the
-actual algorithm to `ivfflat_model_costestimate()`.
+uses `path->indexinfo->indexoid` to recover the owned model from the ordered
+registry, then delegates the algorithm to `ivfflat_model_costestimate()`.
+
+The ordered list remains authoritative for public newest-first visitation,
+fake-OID lookup, and candidate traversal. A measured keyed-lookup experiment did
+not earn its extra representation; see the architecture deepening log. Partition
+ancestry is transient planner work, computed once per relation-info invocation
+and borrowed by model matching.
 
 ## `src/ivfflat_model.c` and `.h`
 
@@ -283,13 +297,16 @@ Its implementation owns:
 |---|---|---|
 | `ivfflat_model_create(...)` | Registration create path | Validates relation/column/opclass/type and computes registration metadata. |
 | `ivfflat_model_assign_identity(model, oid)` | Registration create path | Stores the fake OID and builds the readable index name. |
-| `ivfflat_model_destroy(model)` | Registration drop path | Frees strings and model memory. |
+
+Model allocation has no field-wise destroy interface. Registration owns the
+containing child memory context and releases the model atomically by deleting
+that context.
 
 ### Relation and planner interface
 
 | Interface | Caller | Current use |
 |---|---|---|
-| `ivfflat_model_matches_relation(model, relid)` | Registration injection | Matches the registered table directly or through partition ancestry. |
+| `ivfflat_model_matches_relation(model, relid, ancestors)` | Registration injection | Matches the registered table directly or through borrowed, precomputed partition ancestry. |
 | `ivfflat_model_can_model_relation(...)` | Registration injection | Remaps the indexed column and validates type/typmod for the current relation. |
 | `ivfflat_model_make_index(...)` | Registration injection | Builds a synthetic one-column `IndexOptInfo` for the current `RelOptInfo`. |
 | `ivfflat_model_costestimate(...)` | Registration cost adapter | Runs generic index costing, probe-ratio adjustments, and the TOAST startup branch. |
@@ -340,15 +357,23 @@ modules. It is not visible to SQL users.
 ```mermaid
 flowchart TD
     Backend["PostgreSQL backend process"]
-    RegistryContext["Registration memory context<br/>session lifetime"]
-    Models["IvfflatModel list<br/>until drop/reset/session end"]
+    RegistryContext["Registration parent context<br/>session lifetime"]
+    Lookup["Ordered registration list<br/>registry metadata"]
+    Records["Registration owner records<br/>context + model pointers"]
+    ModelContexts["Per-registration child contexts<br/>until drop/reset/session end"]
+    Models["Opaque IvfflatModel + strings"]
     Types["Static IvfflatType descriptions<br/>process lifetime"]
     PlannerContext["Planner memory context<br/>one planning pass"]
     Indexes["Synthetic IndexOptInfo nodes"]
     Info["RegistrationInfo snapshot<br/>one visitor callback"]
 
     Backend --> RegistryContext
-    RegistryContext --> Models
+    RegistryContext --> Lookup
+    RegistryContext --> ModelContexts
+    ModelContexts --> Records
+    ModelContexts --> Models
+    Lookup -.points to.-> Records
+    Records -.points to.-> Models
     Models -.borrow.-> Types
     Backend --> PlannerContext
     PlannerContext --> Indexes
@@ -357,7 +382,7 @@ flowchart TD
 
     classDef owned fill:#0f172a,color:#fff,stroke:#0f172a;
     classDef borrowed fill:#eef2ff,stroke:#4f46e5,stroke-dasharray:5 5;
-    class RegistryContext,Models,PlannerContext,Indexes owned;
+    class RegistryContext,Lookup,Records,ModelContexts,Models,PlannerContext,Indexes owned;
     class Types,Info borrowed;
 ```
 
@@ -369,7 +394,9 @@ Important lifetime rules:
    not be retained by a visitor.
 3. `IvfflatType` pointers refer to static immutable descriptions.
 4. Synthetic `IndexOptInfo` nodes belong to the active planner memory context.
-5. Reset invalidates all model/name pointers and restarts fake-OID allocation.
+5. Creation errors delete only the attempt child context; earlier registrations remain valid.
+6. Drop invalidates pointers for exactly one registration and deletes its child context.
+7. Reset invalidates all model/name pointers and restarts fake-OID allocation.
 
 ## Quick navigation by change type
 

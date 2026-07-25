@@ -22,11 +22,17 @@ EVIDENCE_PYTHON ?= python3
 EVIDENCE_ROWS ?= 10000
 EVIDENCE_OUTPUT_DIR ?= artifacts/evidence
 EVIDENCE_ARGS ?=
+ARCHITECTURE_DSN ?= postgresql:///postgres
+ARCHITECTURE_ARGS ?=
 
-.PHONY: appcheck evidencecheck pycheck
+.PHONY: appcheck architecturebench evidencecheck pycheck
 appcheck:
 	@test -n "$(APP_DSN)" || (echo "APP_DSN is required" >&2; exit 2)
 	@$(APP_PYTHON) test/application/run.py --dsn "$(APP_DSN)"
+
+architecturebench:
+	@$(APP_PYTHON) test/architecture/run.py \
+		--dsn "$(ARCHITECTURE_DSN)" $(ARCHITECTURE_ARGS)
 
 evidencecheck:
 	@test -n "$(EVIDENCE_DSN)" || (echo "EVIDENCE_DSN is required" >&2; exit 2)

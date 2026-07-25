@@ -114,9 +114,17 @@ pgvector_hypo_get_relation_info(PlannerInfo *root, Oid relation_oid,
 static const char *
 pgvector_hypo_get_index_name(Oid index_oid)
 {
-	const char *name = registration_name(index_oid);
+	const char *name;
 
-	if (planning_safety_admits_name(pgvector_hypo_enabled) && name != NULL)
+	if (!planning_safety_admits_name(pgvector_hypo_enabled))
+	{
+		if (previous_index_name_hook != NULL)
+			return previous_index_name_hook(index_oid);
+		return NULL;
+	}
+
+	name = registration_name(index_oid);
+	if (name != NULL)
 		return name;
 	if (previous_index_name_hook != NULL)
 		return previous_index_name_hook(index_oid);

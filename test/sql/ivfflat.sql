@@ -23,6 +23,108 @@ FROM pgvector_hypo_list();
 SELECT indexrelid > 0, table_name, am_name, lists, dimensions, pages > 0
 FROM pgvector_hypo_list_indexes;
 
+CREATE TABLE failed_registration_items (embedding vector(2001));
+CREATE TABLE post_failure_items (embedding vector(3));
+
+CREATE TEMP TABLE registrations_before_failures AS
+SELECT indexoid, tableoid AS table_oid, attnum, lists, dimensions, pages, name
+FROM pgvector_hypo_list();
+
+CREATE TEMP TABLE registration_memory_before AS
+SELECT COALESCE(sum(used_bytes), 0)::bigint AS bytes
+FROM pg_backend_memory_contexts
+WHERE name LIKE 'pgvector_hypo registration%';
+
+DO $do$
+BEGIN
+    FOR attempt IN 1..2000 LOOP
+        BEGIN
+            PERFORM *
+            FROM pgvector_hypo_create_index(
+                'CREATE INDEX ON failed_registration_items USING ivfflat '
+                '(embedding vector_l2_ops)'
+            );
+            RAISE EXCEPTION 'invalid registration unexpectedly succeeded';
+        EXCEPTION WHEN OTHERS THEN
+            IF SQLERRM <>
+               'column cannot have more than 2000 dimensions for ivfflat index' THEN
+                RAISE;
+            END IF;
+        END;
+    END LOOP;
+END
+$do$;
+
+SELECT current_memory.bytes - initial_memory.bytes < 65536
+       AS failed_registration_memory_is_bounded
+FROM registration_memory_before initial_memory
+CROSS JOIN LATERAL (
+    SELECT COALESCE(sum(used_bytes), 0)::bigint AS bytes
+    FROM pg_backend_memory_contexts
+    WHERE name LIKE 'pgvector_hypo registration%'
+) current_memory;
+
+SELECT NOT EXISTS (
+    (SELECT * FROM registrations_before_failures
+     EXCEPT ALL
+     SELECT indexoid, tableoid AS table_oid, attnum, lists, dimensions, pages, name
+     FROM pgvector_hypo_list())
+    UNION ALL
+    (SELECT indexoid, tableoid AS table_oid, attnum, lists, dimensions, pages, name
+     FROM pgvector_hypo_list()
+     EXCEPT ALL
+     SELECT * FROM registrations_before_failures)
+) AS failed_registrations_preserve_valid_registrations;
+
+CREATE TEMP TABLE registration_contexts_before_drop AS
+SELECT count(*) AS context_count
+FROM pg_backend_memory_contexts
+WHERE name = 'pgvector_hypo registration';
+
+CREATE TEMP TABLE post_failure_registration AS
+SELECT *
+FROM pgvector_hypo_create_index(
+    'CREATE INDEX ON post_failure_items USING ivfflat '
+    '(embedding vector_l2_ops) WITH (lists = 10)'
+);
+
+EXPLAIN (COSTS OFF)
+SELECT *
+FROM post_failure_items
+ORDER BY embedding <-> '[0,0,0]'::vector
+LIMIT 1;
+
+SELECT current_contexts.context_count = previous_contexts.context_count + 1
+       AS registration_owns_one_context
+FROM registration_contexts_before_drop previous_contexts
+CROSS JOIN LATERAL (
+    SELECT count(*) AS context_count
+    FROM pg_backend_memory_contexts
+    WHERE name = 'pgvector_hypo registration'
+) current_contexts;
+
+SELECT pgvector_hypo_drop_index(indexrelid) AS post_failure_drop_releases_registration
+FROM post_failure_registration;
+
+SELECT NOT pgvector_hypo_drop_index(indexrelid) AS dropped_oid_is_absent_from_lookup
+FROM post_failure_registration;
+
+SELECT NOT EXISTS (
+    SELECT 1
+    FROM pgvector_hypo_list() listed
+    JOIN post_failure_registration dropped
+      ON dropped.indexrelid = listed.indexoid
+) AS dropped_registration_is_absent_from_list;
+
+SELECT current_contexts.context_count = previous_contexts.context_count
+       AS drop_releases_registration_context
+FROM registration_contexts_before_drop previous_contexts
+CROSS JOIN LATERAL (
+    SELECT count(*) AS context_count
+    FROM pg_backend_memory_contexts
+    WHERE name = 'pgvector_hypo registration'
+) current_contexts;
+
 CREATE INDEX items_physical_ivfflat
 ON items USING ivfflat (embedding vector_l2_ops) WITH (lists = 100);
 
@@ -102,6 +204,12 @@ SELECT indexoid > 0, tableoid::regclass, lists
 FROM pgvector_hypo_list()
 ORDER BY indexoid;
 
+SELECT array_agg(lists ORDER BY position) = ARRAY[25, 50, 100]
+       AS registration_order_is_newest_first
+FROM pgvector_hypo_list() WITH ORDINALITY AS listed(
+    indexoid, tableoid, attnum, lists, dimensions, pages, name, position
+);
+
 SELECT bool_and(h.indexoid >= 10000 AND h.indexoid < 16384)
        AND bool_and(c.oid IS NULL) AS fake_oids_are_catalog_safe
 FROM pgvector_hypo_list() h
@@ -126,6 +234,10 @@ FROM pgvector_hypo_create_index(
 );
 
 SELECT pgvector_hypo_reset();
+
+SELECT count(*) = 0 AS reset_deletes_registration_contexts
+FROM pg_backend_memory_contexts
+WHERE name = 'pgvector_hypo registration';
 
 SELECT indexrelid > 0
 FROM pgvector_hypo_create_index(

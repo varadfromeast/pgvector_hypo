@@ -2,6 +2,7 @@
 
 #include "access/transam.h"
 #include "catalog/namespace.h"
+#include "catalog/partition.h"
 #include "catalog/pg_class.h"
 #include "commands/defrem.h"
 #include "miscadmin.h"
@@ -9,6 +10,7 @@
 #include "parser/parser.h"
 #include "parser/parse_utilcmd.h"
 #include "tcop/tcopprot.h"
+#include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/regproc.h"
 #include "utils/syscache.h"
@@ -24,10 +26,16 @@ typedef struct RegistrationRequest
 	const char *opclass_name;
 } RegistrationRequest;
 
+typedef struct Registration
+{
+	MemoryContext context;
+	IvfflatModel *model;
+} Registration;
+
 typedef struct RegistrationRegistry
 {
 	MemoryContext context;
-	List	   *models;
+	List	   *registrations;
 	Oid			next_fake_oid;
 } RegistrationRegistry;
 
@@ -46,17 +54,17 @@ registration_initialize(void)
 			ALLOCSET_DEFAULT_SIZES);
 }
 
-static IvfflatModel *
+static Registration *
 registration_find(Oid indexoid)
 {
 	ListCell   *cell;
 
-	foreach(cell, registry.models)
+	foreach(cell, registry.registrations)
 	{
-		IvfflatModel *model = lfirst(cell);
+		Registration *registration = lfirst(cell);
 
-		if (ivfflat_model_indexoid(model) == indexoid)
-			return model;
+		if (ivfflat_model_indexoid(registration->model) == indexoid)
+			return registration;
 	}
 
 	return NULL;
@@ -93,24 +101,36 @@ static RegistrationResult
 register_request(const RegistrationRequest *request)
 {
 	MemoryContext old_context;
+	MemoryContext registration_context;
 	IvfflatModel *model;
+	Registration *registration;
 	RegistrationResult result;
 
 	registration_initialize();
-	old_context = MemoryContextSwitchTo(registry.context);
+	registration_context = AllocSetContextCreate(
+		registry.context, "pgvector_hypo registration",
+		ALLOCSET_SMALL_SIZES);
+	old_context = MemoryContextSwitchTo(registration_context);
 	PG_TRY();
 	{
 		model = ivfflat_model_create(
 			request->relid, request->column_name, request->lists,
 			request->opclass_name);
 		ivfflat_model_assign_identity(model, allocate_fake_oid());
-		registry.models = lcons(model, registry.models);
 		result.indexoid = ivfflat_model_indexoid(model);
 		result.indexname = ivfflat_model_name(model);
+		registration = palloc(sizeof(Registration));
+		registration->context = registration_context;
+		registration->model = model;
+
+		MemoryContextSwitchTo(registry.context);
+		registry.registrations = lcons(
+			registration, registry.registrations);
 	}
 	PG_CATCH();
 	{
 		MemoryContextSwitchTo(old_context);
+		MemoryContextDelete(registration_context);
 		PG_RE_THROW();
 	}
 	PG_END_TRY();
@@ -226,13 +246,14 @@ registration_from_sql(const char *sql)
 bool
 registration_drop(Oid indexoid)
 {
-	IvfflatModel *model = registration_find(indexoid);
+	Registration *registration = registration_find(indexoid);
 
-	if (model == NULL)
+	if (registration == NULL)
 		return false;
 
-	registry.models = list_delete_ptr(registry.models, model);
-	ivfflat_model_destroy(model);
+	registry.registrations = list_delete_ptr(
+		registry.registrations, registration);
+	MemoryContextDelete(registration->context);
 	return true;
 }
 
@@ -241,7 +262,7 @@ registration_reset(void)
 {
 	if (registry.context != NULL)
 		MemoryContextReset(registry.context);
-	registry.models = NIL;
+	registry.registrations = NIL;
 	registry.next_fake_oid = FirstNormalObjectId - 1;
 }
 
@@ -252,26 +273,33 @@ registration_costestimate(PlannerInfo *root, IndexPath *path,
 						  Selectivity *indexSelectivity,
 						  double *indexCorrelation, double *indexPages)
 {
-	IvfflatModel *model = registration_find(path->indexinfo->indexoid);
+	Registration *registration = registration_find(
+		path->indexinfo->indexoid);
 
 	ivfflat_model_costestimate(
-		model, root, path, loop_count, indexStartupCost, indexTotalCost,
+		registration != NULL ? registration->model : NULL,
+		root, path, loop_count, indexStartupCost, indexTotalCost,
 		indexSelectivity, indexCorrelation, indexPages);
 }
 
 bool
 registration_add_relation_indexes(Relation relation, RelOptInfo *rel, Oid relid)
 {
+	List	   *ancestors = NIL;
 	ListCell   *cell;
 	bool		added = false;
 
-	foreach(cell, registry.models)
+	if (registry.registrations != NIL && get_rel_relispartition(relid))
+		ancestors = get_partition_ancestors(relid);
+
+	foreach(cell, registry.registrations)
 	{
-		IvfflatModel *model = lfirst(cell);
+		Registration *registration = lfirst(cell);
+		IvfflatModel *model = registration->model;
 		AttrNumber	attnum;
 		int			dimensions;
 
-		if (!ivfflat_model_matches_relation(model, relid))
+		if (!ivfflat_model_matches_relation(model, relid, ancestors))
 			continue;
 		if (!ivfflat_model_can_model_relation(
 				model, relation, relid, &attnum, &dimensions))
@@ -287,15 +315,17 @@ registration_add_relation_indexes(Relation relation, RelOptInfo *rel, Oid relid)
 		}
 	}
 
+	list_free(ancestors);
 	return added;
 }
 
 const char *
 registration_name(Oid indexoid)
 {
-	IvfflatModel *model = registration_find(indexoid);
+	Registration *registration = registration_find(indexoid);
 
-	return model != NULL ? ivfflat_model_name(model) : NULL;
+	return registration != NULL ?
+		ivfflat_model_name(registration->model) : NULL;
 }
 
 void
@@ -303,9 +333,10 @@ registration_visit(RegistrationVisitor visitor, void *context)
 {
 	ListCell   *cell;
 
-	foreach(cell, registry.models)
+	foreach(cell, registry.registrations)
 	{
-		IvfflatModel *model = lfirst(cell);
+		Registration *registration = lfirst(cell);
+		IvfflatModel *model = registration->model;
 		RegistrationInfo info;
 
 		info.indexoid = ivfflat_model_indexoid(model);

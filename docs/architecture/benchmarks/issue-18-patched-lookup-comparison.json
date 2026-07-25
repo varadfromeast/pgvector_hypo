@@ -1,0 +1,63 @@
+{
+  "database_version": "16.14 (Homebrew)",
+  "label": "issue-18-patched-lookup-comparison",
+  "psql_version": "psql (PostgreSQL) 16.14 (Homebrew)",
+  "recorded_at": "2026-07-25T19:08:21.439961+00:00",
+  "results": [
+    {
+      "maximum_ms": 0.162,
+      "median_ms": 0.112,
+      "minimum_ms": 0.099,
+      "p95_ms": 0.129,
+      "partition_leaves": 1,
+      "registrations": 1,
+      "repetitions": 25
+    },
+    {
+      "maximum_ms": 0.498,
+      "median_ms": 0.242,
+      "minimum_ms": 0.186,
+      "p95_ms": 0.47,
+      "partition_leaves": 1,
+      "registrations": 50,
+      "repetitions": 25
+    },
+    {
+      "maximum_ms": 0.933,
+      "median_ms": 0.706,
+      "minimum_ms": 0.629,
+      "p95_ms": 0.911,
+      "partition_leaves": 1,
+      "registrations": 200,
+      "repetitions": 25
+    },
+    {
+      "maximum_ms": 0.156,
+      "median_ms": 0.115,
+      "minimum_ms": 0.106,
+      "p95_ms": 0.145,
+      "partition_leaves": 8,
+      "registrations": 1,
+      "repetitions": 25
+    },
+    {
+      "maximum_ms": 2.133,
+      "median_ms": 0.886,
+      "minimum_ms": 0.805,
+      "p95_ms": 1.474,
+      "partition_leaves": 8,
+      "registrations": 50,
+      "repetitions": 25
+    },
+    {
+      "maximum_ms": 7.427,
+      "median_ms": 3.422,
+      "minimum_ms": 3.068,
+      "p95_ms": 5.205,
+      "partition_leaves": 8,
+      "registrations": 200,
+      "repetitions": 25
+    }
+  ],
+  "schema_version": 1
+}

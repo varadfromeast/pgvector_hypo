@@ -13,8 +13,8 @@ typedef struct IvfflatModel IvfflatModel;
 IvfflatModel *ivfflat_model_create(Oid relid, const char *column_name,
 								   int32 lists, const char *opclass_name);
 void		ivfflat_model_assign_identity(IvfflatModel *model, Oid indexoid);
-void		ivfflat_model_destroy(IvfflatModel *model);
-bool		ivfflat_model_matches_relation(const IvfflatModel *model, Oid relid);
+bool		ivfflat_model_matches_relation(const IvfflatModel *model, Oid relid,
+									const List *ancestors);
 bool		ivfflat_model_can_model_relation(const IvfflatModel *model,
 										   Relation relation,
 										   Oid relid,

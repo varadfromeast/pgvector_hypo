@@ -5,7 +5,6 @@
 #include "access/itup.h"
 #include "access/table.h"
 #include "catalog/namespace.h"
-#include "catalog/partition.h"
 #include "catalog/pg_class.h"
 #include "catalog/pg_opclass.h"
 #include "catalog/pg_statistic.h"
@@ -343,30 +342,12 @@ ivfflat_model_assign_identity(IvfflatModel *model, Oid indexoid)
 						   model->column_name);
 }
 
-void
-ivfflat_model_destroy(IvfflatModel *model)
-{
-	pfree(model->relation_name);
-	pfree(model->column_name);
-	pfree(model->name);
-	pfree(model);
-}
-
 bool
-ivfflat_model_matches_relation(const IvfflatModel *model, Oid relid)
+ivfflat_model_matches_relation(const IvfflatModel *model, Oid relid,
+								const List *ancestors)
 {
-	List	   *ancestors;
-	bool		matches;
-
-	if (model->relid == relid)
-		return true;
-	if (!get_rel_relispartition(relid))
-		return false;
-
-	ancestors = get_partition_ancestors(relid);
-	matches = list_member_oid(ancestors, model->relid);
-	list_free(ancestors);
-	return matches;
+	return model->relid == relid ||
+		list_member_oid(ancestors, model->relid);
 }
 
 bool
