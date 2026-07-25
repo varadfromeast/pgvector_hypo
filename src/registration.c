@@ -13,6 +13,7 @@
 #include "utils/regproc.h"
 #include "utils/syscache.h"
 
+#include "ivfflat_model.h"
 #include "registration.h"
 
 typedef struct RegistrationRequest
@@ -45,7 +46,7 @@ registration_initialize(void)
 			ALLOCSET_DEFAULT_SIZES);
 }
 
-IvfflatModel *
+static IvfflatModel *
 registration_find(Oid indexoid)
 {
 	ListCell   *cell;
@@ -244,6 +245,20 @@ registration_reset(void)
 	registry.next_fake_oid = FirstNormalObjectId - 1;
 }
 
+static void
+registration_costestimate(PlannerInfo *root, IndexPath *path,
+						  double loop_count, Cost *indexStartupCost,
+						  Cost *indexTotalCost,
+						  Selectivity *indexSelectivity,
+						  double *indexCorrelation, double *indexPages)
+{
+	IvfflatModel *model = registration_find(path->indexinfo->indexoid);
+
+	ivfflat_model_costestimate(
+		model, root, path, loop_count, indexStartupCost, indexTotalCost,
+		indexSelectivity, indexCorrelation, indexPages);
+}
+
 bool
 registration_add_relation_indexes(Relation relation, RelOptInfo *rel, Oid relid)
 {
@@ -262,18 +277,44 @@ registration_add_relation_indexes(Relation relation, RelOptInfo *rel, Oid relid)
 				model, relation, relid, &attnum, &dimensions))
 			continue;
 
-		rel->indexlist = lappend(
-			rel->indexlist,
-			ivfflat_model_make_index(
-				relation, rel, model, attnum, dimensions));
-		added = true;
+		{
+			IndexOptInfo *index = ivfflat_model_make_index(
+				relation, rel, model, attnum, dimensions);
+
+			index->amcostestimate = registration_costestimate;
+			rel->indexlist = lappend(rel->indexlist, index);
+			added = true;
+		}
 	}
 
 	return added;
 }
 
-List *
-registration_all(void)
+const char *
+registration_name(Oid indexoid)
 {
-	return registry.models;
+	IvfflatModel *model = registration_find(indexoid);
+
+	return model != NULL ? ivfflat_model_name(model) : NULL;
+}
+
+void
+registration_visit(RegistrationVisitor visitor, void *context)
+{
+	ListCell   *cell;
+
+	foreach(cell, registry.models)
+	{
+		IvfflatModel *model = lfirst(cell);
+		RegistrationInfo info;
+
+		info.indexoid = ivfflat_model_indexoid(model);
+		info.relid = ivfflat_model_relid(model);
+		info.attnum = ivfflat_model_attnum(model);
+		info.lists = ivfflat_model_lists(model);
+		info.dimensions = ivfflat_model_dimensions(model);
+		info.pages = ivfflat_model_pages(model);
+		info.name = ivfflat_model_name(model);
+		visitor(&info, context);
+	}
 }

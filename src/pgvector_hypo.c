@@ -13,7 +13,6 @@
 #include "utils/guc.h"
 #include "utils/rel.h"
 
-#include "ivfflat_model.h"
 #include "planning_safety.h"
 #include "registration.h"
 
@@ -115,11 +114,10 @@ pgvector_hypo_get_relation_info(PlannerInfo *root, Oid relation_oid,
 static const char *
 pgvector_hypo_get_index_name(Oid index_oid)
 {
-	IvfflatModel *model = registration_find(index_oid);
+	const char *name = registration_name(index_oid);
 
-	if (planning_safety_admits_name(pgvector_hypo_enabled) &&
-		model != NULL)
-		return ivfflat_model_name(model);
+	if (planning_safety_admits_name(pgvector_hypo_enabled) && name != NULL)
+		return name;
 	if (previous_index_name_hook != NULL)
 		return previous_index_name_hook(index_oid);
 	return NULL;
@@ -220,6 +218,31 @@ pgvector_hypo_reset(PG_FUNCTION_ARGS)
 	PG_RETURN_VOID();
 }
 
+typedef struct RegistrationListContext
+{
+	Tuplestorestate *tuple_store;
+	TupleDesc	tuple_description;
+} RegistrationListContext;
+
+static void
+put_registration_info(const RegistrationInfo *info, void *context)
+{
+	RegistrationListContext *list_context = context;
+	Datum		values[7];
+	bool		nulls[7] = {false, false, false, false, false, false, false};
+
+	values[0] = ObjectIdGetDatum(info->indexoid);
+	values[1] = ObjectIdGetDatum(info->relid);
+	values[2] = Int16GetDatum(info->attnum);
+	values[3] = Int32GetDatum(info->lists);
+	values[4] = Int32GetDatum(info->dimensions);
+	values[5] = Int32GetDatum((int32) info->pages);
+	values[6] = CStringGetTextDatum(info->name);
+	tuplestore_putvalues(
+		list_context->tuple_store, list_context->tuple_description,
+		values, nulls);
+}
+
 Datum
 pgvector_hypo_list(PG_FUNCTION_ARGS)
 {
@@ -227,7 +250,7 @@ pgvector_hypo_list(PG_FUNCTION_ARGS)
 	Tuplestorestate *tuple_store;
 	TupleDesc	tuple_description;
 	MemoryContext old_context;
-	ListCell   *cell;
+	RegistrationListContext list_context;
 
 	if (return_info == NULL || !IsA(return_info, ReturnSetInfo))
 		ereport(ERROR,
@@ -257,22 +280,9 @@ pgvector_hypo_list(PG_FUNCTION_ARGS)
 		tuple_description, (AttrNumber) 7, "name", TEXTOID, -1, 0);
 	tuple_store = tuplestore_begin_heap(true, false, work_mem);
 
-	foreach(cell, registration_all())
-	{
-		IvfflatModel *model = lfirst(cell);
-		Datum		values[7];
-		bool		nulls[7] = {false, false, false, false, false, false, false};
-
-		values[0] = ObjectIdGetDatum(ivfflat_model_indexoid(model));
-		values[1] = ObjectIdGetDatum(ivfflat_model_relid(model));
-		values[2] = Int16GetDatum(ivfflat_model_attnum(model));
-		values[3] = Int32GetDatum(ivfflat_model_lists(model));
-		values[4] = Int32GetDatum(ivfflat_model_dimensions(model));
-		values[5] = Int32GetDatum((int32) ivfflat_model_pages(model));
-		values[6] = CStringGetTextDatum(ivfflat_model_name(model));
-		tuplestore_putvalues(
-			tuple_store, tuple_description, values, nulls);
-	}
+	list_context.tuple_store = tuple_store;
+	list_context.tuple_description = tuple_description;
+	registration_visit(put_registration_info, &list_context);
 
 	return_info->returnMode = SFRM_Materialize;
 	return_info->setResult = tuple_store;

@@ -26,6 +26,11 @@ def parse_args() -> argparse.Namespace:
         description="Verify the pgvector_hypo application contract."
     )
     parser.add_argument("--dsn", required=True)
+    parser.add_argument(
+        "--output",
+        type=Path,
+        help="Optional path for machine-readable safety results.",
+    )
     return parser.parse_args()
 
 
@@ -99,8 +104,9 @@ def configure_session(cursor: psycopg.Cursor[Any]) -> None:
     configure_planner(cursor, settings)
 
 
-def run(dsn: str) -> None:
+def run(dsn: str) -> dict[str, bool]:
     schema = f"pgvector_hypo_application_test_{uuid.uuid4().hex[:12]}"
+    results: dict[str, bool] = {}
     with psycopg.connect(dsn, autocommit=True) as connection:
         with connection.cursor() as cursor:
             configure_session(cursor)
@@ -146,6 +152,7 @@ def run(dsn: str) -> None:
                     raise AssertionError(
                         "same-session EXPLAIN did not use the hypothetical index"
                     )
+                results["same_session_hypothetical_plan"] = True
                 print("PASS same-session hypothetical plan")
 
                 with psycopg.connect(dsn, autocommit=True) as other_connection:
@@ -162,6 +169,7 @@ def run(dsn: str) -> None:
                             raise AssertionError(
                                 "a second session used the first session's index"
                             )
+                results["session_isolation"] = True
                 print("PASS registry and plans are session-isolated")
 
                 analyzed = explain(cursor, schema, analyze=True)
@@ -176,6 +184,7 @@ def run(dsn: str) -> None:
                 )
                 if len(cursor.fetchall()) != 3:
                     raise AssertionError("ordinary query did not return three rows")
+                results["execution_safety"] = True
                 print("PASS executable queries never use the hypothetical index")
 
                 cursor.execute(
@@ -193,6 +202,7 @@ def run(dsn: str) -> None:
                 )
                 if cursor.fetchone()[0] != 0:
                     raise AssertionError("registration created a physical IVFFlat index")
+                results["no_catalog_index"] = True
                 print("PASS registration creates no catalog index")
 
                 cursor.execute("SET pgvector_hypo.enabled = off")
@@ -201,6 +211,7 @@ def run(dsn: str) -> None:
                 cursor.execute("SET pgvector_hypo.enabled = on")
                 if not uses_hypothetical_index(explain(cursor, schema)):
                     raise AssertionError("re-enabled extension did not restore the plan")
+                results["enabled_switch"] = True
                 print("PASS the session switch disables and restores planning")
 
                 cursor.execute("SELECT pgvector_hypo_reset()")
@@ -209,6 +220,7 @@ def run(dsn: str) -> None:
                     raise AssertionError("reset left an index in the registry")
                 if uses_hypothetical_index(explain(cursor, schema)):
                     raise AssertionError("reset left the hypothetical plan active")
+                results["reset"] = True
                 print("PASS reset clears registry and planner effect")
             finally:
                 cursor.execute("SELECT pgvector_hypo_reset()")
@@ -217,13 +229,37 @@ def run(dsn: str) -> None:
                         sql.Identifier(schema)
                     )
                 )
+    return results
 
 
 def main() -> int:
     args = parse_args()
     try:
-        run(args.dsn)
+        results = run(args.dsn)
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(
+                json.dumps(
+                    {"checks": results, "passed": all(results.values())}, indent=2
+                )
+                + "\n",
+                encoding="utf-8",
+            )
     except Exception as error:
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(
+                json.dumps(
+                    {
+                        "checks": {},
+                        "passed": False,
+                        "error": f"{type(error).__name__}: {error}",
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
         print(f"FAIL {error}", file=sys.stderr)
         return 1
     return 0

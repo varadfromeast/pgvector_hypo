@@ -28,12 +28,8 @@
 #include "utils/syscache.h"
 
 #include "ivfflat_model.h"
-#include "registration.h"
+#include "ivfflat_type.h"
 
-#define PGVECTOR_HYPO_VECTOR_SIZE(_dim) \
-	MAXALIGN(sizeof(int32) + sizeof(int16) + sizeof(int16) + sizeof(float) * (_dim))
-#define PGVECTOR_HYPO_IVFFLAT_LIST_SIZE(_dim) \
-	MAXALIGN(sizeof(BlockNumber) + sizeof(BlockNumber) + PGVECTOR_HYPO_VECTOR_SIZE(_dim))
 #define PGVECTOR_HYPO_IVFFLAT_OPAQUE_SIZE \
 	MAXALIGN(sizeof(uint32) + sizeof(BlockNumber) + sizeof(uint16) + sizeof(uint16))
 
@@ -54,6 +50,7 @@ struct IvfflatModel
 	Oid			opclass;
 	Oid			opfamily;
 	Oid			opcintype;
+	const IvfflatType *type;
 	int32		lists;
 	int			dimensions;
 	BlockNumber pages;
@@ -70,17 +67,6 @@ ceil_div_double(double numerator, double denominator)
 		return 0;
 
 	return ceil(numerator / denominator);
-}
-
-static Oid
-get_vector_type_oid(void)
-{
-	Oid			extension_oid = get_extension_oid("vector", false);
-	Oid			namespace_oid = get_extension_schema(extension_oid);
-
-	return GetSysCacheOid2(TYPENAMENSP, Anum_pg_type_oid,
-						   CStringGetDatum("vector"),
-						   ObjectIdGetDatum(namespace_oid));
 }
 
 static double
@@ -178,25 +164,98 @@ ivfflat_excludes_zero_vectors(Oid opclass)
 	return excludes_zero_vectors;
 }
 
+static double
+estimate_tuple_pages(double indexed_tuples, int lists, Size items_per_page)
+{
+	double		tuples_per_list = Max(indexed_tuples, 0.0) / lists;
+	double		pages_per_list;
+
+	/* Physical builds allocate at least one entry page for every list. */
+	if (tuples_per_list <= 0)
+		return lists;
+
+	/* No list can overflow when all tuples together fit on one page. */
+	if (indexed_tuples <= items_per_page)
+		return lists;
+
+	/* A single list has no occupancy uncertainty. */
+	if (lists == 1)
+		return Max(ceil_div_double(tuples_per_list, items_per_page), 1.0);
+
+	/*
+	 * K-means list occupancy is unknown before an index exists.  Approximate
+	 * equal-probability assignment with a binomial distribution.  This models
+	 * the page-boundary waste that a uniform average hides without scanning the
+	 * table or inventing a fixed fill-factor fudge.
+	 */
+	if (tuples_per_list < 30.0)
+	{
+		double		probability = exp(-tuples_per_list);
+		double		expected = 0.0;
+		int			upper = (int) ceil(tuples_per_list +
+			10.0 * sqrt(tuples_per_list) + items_per_page);
+		int			x;
+
+		for (x = 0; x <= upper; x++)
+		{
+			double		item_pages = Max(ceil_div_double(x, items_per_page), 1.0);
+
+			expected += probability * item_pages;
+			probability *= tuples_per_list / (x + 1.0);
+		}
+		pages_per_list = expected;
+	}
+	else
+	{
+		double		variance = tuples_per_list * (1.0 - 1.0 / lists);
+		double		standard_deviation = sqrt(Max(variance, 0.0));
+		double		spread_in_pages = standard_deviation / items_per_page;
+
+		if (spread_in_pages > 1000.0)
+			pages_per_list = tuples_per_list / items_per_page +
+				((double) items_per_page - 1.0) / (2.0 * items_per_page);
+		else
+		{
+			double		lower = Max(tuples_per_list -
+				10.0 * standard_deviation, (double) items_per_page);
+			double		upper = tuples_per_list + 10.0 * standard_deviation;
+			Size		boundary_number = Max((Size) floor(lower / items_per_page), 1);
+			double		boundary = (double) boundary_number * items_per_page;
+
+			/* Tails below the first boundary are effectively one. */
+			pages_per_list = boundary_number;
+			for (; boundary < upper; boundary += items_per_page)
+			{
+				double		z = (boundary + 0.5 - tuples_per_list) /
+					(sqrt(2.0) * standard_deviation);
+
+				pages_per_list += 0.5 * erfc(z);
+			}
+		}
+	}
+
+	return ceil(lists * Max(pages_per_list, 1.0));
+}
+
 static BlockNumber
-estimate_ivfflat_pages(double indexed_tuples, int dimensions, int lists)
+estimate_ivfflat_pages(double indexed_tuples, const IvfflatType *type,
+					   int dimensions, int lists)
 {
 	Size		page_usable =
 		BLCKSZ - SizeOfPageHeaderData - PGVECTOR_HYPO_IVFFLAT_OPAQUE_SIZE;
-	Size		list_item_size =
-		PGVECTOR_HYPO_IVFFLAT_LIST_SIZE(dimensions) + sizeof(ItemIdData);
-	Size		tuple_item_size =
-		MAXALIGN(IndexInfoFindDataOffset(0) +
-				 PGVECTOR_HYPO_VECTOR_SIZE(dimensions)) + sizeof(ItemIdData);
+	IvfflatPageLayout layout = ivfflat_type_page_layout(type, dimensions);
+	Size		list_items_per_page =
+		Max(page_usable / layout.list_item_size, 1);
+	Size		tuple_items_per_page =
+		Max(page_usable / layout.tuple_item_size, 1);
 	double		list_pages;
 	double		tuple_pages;
-	double		tuples_per_list;
 	double		pages;
 
-	list_pages = ceil_div_double((double) lists * list_item_size, page_usable);
-	tuples_per_list = Max(indexed_tuples, 0.0) / lists;
-	tuple_pages = lists *
-		Max(ceil_div_double(tuples_per_list * tuple_item_size, page_usable), 1.0);
+	/* PageAddItem cannot split an item or share free space across pages. */
+	list_pages = ceil_div_double((double) lists, list_items_per_page);
+	tuple_pages = estimate_tuple_pages(indexed_tuples, lists,
+								   tuple_items_per_page);
 	pages = 1 + list_pages + tuple_pages;
 
 	if (pages < 1)
@@ -250,31 +309,14 @@ ivfflat_model_create(Oid relid, const char *column_name, int32 lists,
 		model->relam, stringToQualifiedNameList(opclass_name, NULL), false);
 	model->opcintype = get_opclass_input_type(model->opclass);
 	atttype = get_atttype(relid, model->attnum);
-	if (atttype != model->opcintype || atttype != get_vector_type_oid())
-	{
-		table_close(relation, AccessShareLock);
-		ereport(ERROR,
-				(errcode(ERRCODE_DATATYPE_MISMATCH),
-				 errmsg("only fixed-dimension vector columns are supported")));
-	}
+	model->type = ivfflat_type_resolve(
+		atttype, model->opclass, model->opcintype);
 
 	tupdesc = RelationGetDescr(relation);
-	model->dimensions = TupleDescAttr(tupdesc, model->attnum - 1)->atttypmod;
-	if (model->dimensions < 1)
-	{
-		table_close(relation, AccessShareLock);
-		ereport(ERROR,
-				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("column \"%s\" must have vector dimensions", column_name)));
-	}
-	if (model->dimensions > PGVECTOR_HYPO_MAX_DIMENSIONS)
-	{
-		table_close(relation, AccessShareLock);
-		ereport(ERROR,
-				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
-				 errmsg("column cannot have more than %d dimensions for ivfflat index",
-						PGVECTOR_HYPO_MAX_DIMENSIONS)));
-	}
+	model->dimensions = ivfflat_type_dimensions(
+		model->type,
+		TupleDescAttr(tupdesc, model->attnum - 1)->atttypmod,
+		column_name);
 
 	model->opfamily = get_opclass_family(model->opclass);
 	model->lists = lists;
@@ -284,7 +326,7 @@ ivfflat_model_create(Oid relid, const char *column_name, int32 lists,
 		relation, model->attnum, relation->rd_rel->reltuples,
 		model->excludes_zero_vectors);
 	model->pages = estimate_ivfflat_pages(
-		indexed_tuples, model->dimensions, model->lists);
+		indexed_tuples, model->type, model->dimensions, model->lists);
 	model->relation_name = get_rel_name(relid);
 	model->column_name = pstrdup(column_name);
 
@@ -345,21 +387,21 @@ ivfflat_model_can_model_relation(const IvfflatModel *model, Relation relation,
 	attribute = TupleDescAttr(RelationGetDescr(relation), *attnum - 1);
 	if (attribute->attisdropped ||
 		attribute->atttypid != model->opcintype ||
-		attribute->atttypmod < 1 ||
-		attribute->atttypmod > PGVECTOR_HYPO_MAX_DIMENSIONS)
+		!ivfflat_type_accepts(
+			model->type, attribute->atttypid, attribute->atttypmod))
 		return false;
 
 	*dimensions = attribute->atttypmod;
 	return true;
 }
 
-static void
-ivfflat_costestimate(PlannerInfo *root, IndexPath *path, double loop_count,
-					 Cost *indexStartupCost, Cost *indexTotalCost,
-					 Selectivity *indexSelectivity,
-					 double *indexCorrelation, double *indexPages)
+void
+ivfflat_model_costestimate(IvfflatModel *model, PlannerInfo *root,
+						   IndexPath *path, double loop_count,
+						   Cost *indexStartupCost, Cost *indexTotalCost,
+						   Selectivity *indexSelectivity,
+						   double *indexCorrelation, double *indexPages)
 {
-	IvfflatModel *model = registration_find(path->indexinfo->indexoid);
 	GenericCosts costs;
 	double		ratio;
 	double		startup_pages;
@@ -430,8 +472,8 @@ ivfflat_model_make_index(Relation relation, RelOptInfo *rel,
 	index->indexoid = model->indexoid;
 	index->reltablespace = rel->reltablespace;
 	index->rel = rel;
-	index->pages =
-		estimate_ivfflat_pages(indexed_tuples, dimensions, model->lists);
+	index->pages = estimate_ivfflat_pages(
+		indexed_tuples, model->type, dimensions, model->lists);
 	index->tuples = rel->tuples;
 	index->tree_height = -1;
 	index->ncolumns = 1;
@@ -467,7 +509,6 @@ ivfflat_model_make_index(Relation relation, RelOptInfo *rel,
 	index->amhasgetbitmap = false;
 	index->amcanparallel = false;
 	index->amcanmarkpos = false;
-	index->amcostestimate = ivfflat_costestimate;
 
 	return index;
 }

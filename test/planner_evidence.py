@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import statistics
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Protocol
 
@@ -17,6 +19,27 @@ class PlanEvidence:
     index_names: tuple[str, ...]
     startup_cost: float | None
     total_cost: float | None
+
+
+@dataclass(frozen=True)
+class ErrorDistribution:
+    median: float
+    p95: float
+    maximum: float
+
+
+@dataclass(frozen=True)
+class EvidenceSummary:
+    plan_cases: int
+    plan_mismatches: int
+    page_error: ErrorDistribution
+    startup_cost_error: ErrorDistribution
+    total_cost_error: ErrorDistribution
+    safety_failures: tuple[str, ...]
+    toast_adjustment_cases: int
+    non_toast_adjustment_cases: int
+    toast_branch_covered: bool
+    passed: bool
 
 
 @dataclass(frozen=True)
@@ -83,6 +106,135 @@ def compare_plans(
     return PlanComparison(
         expected=observe_plan(expected, index_markers=index_markers),
         actual=observe_plan(actual, index_markers=index_markers),
+    )
+
+
+def error_distribution(values: Iterable[float]) -> ErrorDistribution:
+    ordered = sorted(values)
+    if not ordered:
+        return ErrorDistribution(median=0.0, p95=0.0, maximum=0.0)
+    p95_index = max(0, math.ceil(len(ordered) * 0.95) - 1)
+    return ErrorDistribution(
+        median=float(statistics.median(ordered)),
+        p95=float(ordered[p95_index]),
+        maximum=float(ordered[-1]),
+    )
+
+
+def opclass_coverage(selected_opclasses: Iterable[str]) -> dict[str, bool]:
+    selected = set(selected_opclasses)
+    required = (
+        "halfvec_l2_ops",
+        "vector_cosine_ops",
+        "vector_ip_ops",
+        "vector_l2_ops",
+    )
+    return {
+        f"coverage_{opclass}": opclass in selected
+        for opclass in required
+    }
+
+
+def summarize_evidence(
+    *,
+    plan_cases: int,
+    plan_mismatches: int,
+    page_errors: Iterable[float],
+    startup_errors: Iterable[float],
+    total_errors: Iterable[float],
+    safety_results: Mapping[str, bool],
+    toast_adjustments: Iterable[bool],
+) -> EvidenceSummary:
+    page_values = tuple(page_errors)
+    startup_values = tuple(startup_errors)
+    total_values = tuple(total_errors)
+    page_error = error_distribution(page_values)
+    startup_cost_error = error_distribution(startup_values)
+    total_cost_error = error_distribution(total_values)
+    safety_failures = tuple(
+        name for name, passed in safety_results.items() if not passed
+    )
+    toast_values = tuple(toast_adjustments)
+    toast_adjustment_cases = sum(toast_values)
+    non_toast_adjustment_cases = len(toast_values) - toast_adjustment_cases
+    toast_branch_covered = bool(
+        toast_adjustment_cases and non_toast_adjustment_cases
+    )
+    within_error_thresholds = all(
+        distribution.median <= 0.10 and distribution.p95 <= 0.20
+        for distribution in (
+            page_error,
+            startup_cost_error,
+            total_cost_error,
+        )
+    )
+    has_empirical_evidence = bool(
+        plan_cases > 0 and page_values and startup_values and total_values
+    )
+    passed = bool(
+        has_empirical_evidence
+        and plan_mismatches == 0
+        and not safety_failures
+        and toast_branch_covered
+        and within_error_thresholds
+    )
+    return EvidenceSummary(
+        plan_cases=plan_cases,
+        plan_mismatches=plan_mismatches,
+        page_error=page_error,
+        startup_cost_error=startup_cost_error,
+        total_cost_error=total_cost_error,
+        safety_failures=safety_failures,
+        toast_adjustment_cases=toast_adjustment_cases,
+        non_toast_adjustment_cases=non_toast_adjustment_cases,
+        toast_branch_covered=toast_branch_covered,
+        passed=passed,
+    )
+
+
+def uses_toast_startup_adjustment(
+    *, index_pages: int, heap_pages: int, probes: int, lists: int
+) -> bool:
+    if lists < 1 or probes < 1:
+        raise ValueError("lists and probes must be positive")
+    ratio = min(probes / lists, 1.0)
+    return index_pages * ratio > heap_pages and ratio < 0.5
+
+
+def probe_boundary_values(lists: int) -> tuple[int, ...]:
+    """Return probes around the half-lists and all-lists cost boundaries."""
+    if lists < 1 or lists > 32_768:
+        raise ValueError("lists must be between 1 and 32768")
+    half = max(1, lists // 2)
+    return tuple(
+        sorted(
+            {
+                1,
+                max(1, half - 1),
+                half,
+                min(lists, half + 1),
+                lists,
+                min(32_768, lists + 1),
+            }
+        )
+    )
+
+
+def halfvec_boundary_matrix_covered(
+    cases: Iterable[tuple[int, int, int, str]],
+) -> bool:
+    """Require meaningful list/probe, limit, and selectivity variation."""
+    observed = set(cases)
+    lists_values = {lists for lists, _, _, _ in observed if lists > 1}
+    limits = {limit for _, _, limit, _ in observed}
+    filters = {filter_name for _, _, _, filter_name in observed}
+    if len(lists_values) < 3 or len(limits) < 2 or len(filters) < 2:
+        return False
+    return all(
+        set(probe_boundary_values(lists)).issubset(
+            {probes for case_lists, probes, _, _ in observed if case_lists == lists}
+        )
+        for lists in lists_values
     )
 
 

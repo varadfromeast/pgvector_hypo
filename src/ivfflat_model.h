@@ -7,7 +7,6 @@
 #include "utils/relcache.h"
 
 #define PGVECTOR_HYPO_MAX_LISTS 32768
-#define PGVECTOR_HYPO_MAX_DIMENSIONS 2000
 
 typedef struct IvfflatModel IvfflatModel;
 
@@ -25,6 +24,13 @@ IndexOptInfo *ivfflat_model_make_index(Relation relation, RelOptInfo *rel,
 									  IvfflatModel *model,
 									  AttrNumber attnum,
 									  int dimensions);
+void		ivfflat_model_costestimate(IvfflatModel *model, PlannerInfo *root,
+								   IndexPath *path, double loop_count,
+								   Cost *indexStartupCost,
+								   Cost *indexTotalCost,
+								   Selectivity *indexSelectivity,
+								   double *indexCorrelation,
+								   double *indexPages);
 
 Oid			ivfflat_model_indexoid(const IvfflatModel *model);
 Oid			ivfflat_model_relid(const IvfflatModel *model);

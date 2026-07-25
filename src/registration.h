@@ -6,22 +6,34 @@
 #include "nodes/pathnodes.h"
 #include "utils/relcache.h"
 
-#include "ivfflat_model.h"
-
 typedef struct RegistrationResult
 {
 	Oid			indexoid;
 	const char *indexname;
 } RegistrationResult;
 
+typedef struct RegistrationInfo
+{
+	Oid			indexoid;
+	Oid			relid;
+	AttrNumber	attnum;
+	int32		lists;
+	int			dimensions;
+	BlockNumber pages;
+	const char *name;
+} RegistrationInfo;
+
+typedef void (*RegistrationVisitor) (const RegistrationInfo *info,
+									 void *context);
+
 void		registration_initialize(void);
 RegistrationResult registration_from_sql(const char *sql);
-IvfflatModel *registration_find(Oid indexoid);
+const char *registration_name(Oid indexoid);
 bool		registration_drop(Oid indexoid);
 void		registration_reset(void);
+void		registration_visit(RegistrationVisitor visitor, void *context);
 bool		registration_add_relation_indexes(Relation relation,
-											 RelOptInfo *rel,
-											 Oid relid);
-List	   *registration_all(void);
+										 RelOptInfo *rel,
+										 Oid relid);
 
 #endif

@@ -120,8 +120,8 @@ The first version is deliberately narrow:
 - installed `vector` extension
 - session-local hypothetical IVFFlat index registry
 - `USING ivfflat`
-- one fixed-dimension `vector(n)` column
-- `vector_l2_ops`, `vector_ip_ops`, or `vector_cosine_ops`
+- one fixed-dimension `vector(n)` or `halfvec(n)` column
+- `vector_l2_ops`, `vector_ip_ops`, `vector_cosine_ops`, or `halfvec_l2_ops`
 - plain `EXPLAIN`
 - nearest-neighbor ordering with `<->`, `<#>`, or `<=>`
 - pgvector-like IVFFlat costing
@@ -147,7 +147,7 @@ Not supported yet:
 - expression indexes
 - partial indexes
 - multicolumn indexes
-- `halfvec`, `bit`, or `sparsevec`
+- `halfvec_ip_ops`, `halfvec_cosine_ops`, `bit`, or `sparsevec`
 - most `CREATE INDEX` forms beyond one IVFFlat column
 
 ## Build
@@ -178,6 +178,7 @@ For a five-minute end-user check, follow the
 [user smoke test](docs/user-testing.md).
 
 For the full implementation and application mental model, read
-[how pgvector_hypo works](docs/how-pgvector-hypo-works.md). A fast two-connection
+[how pgvector_hypo works](docs/how-pgvector-hypo-works.md) and the detailed
+[C source architecture](docs/c-source-architecture.md). A fast two-connection
 application contract check is available through `make appcheck`; see its
 [instructions](test/application/README.md).

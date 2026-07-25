@@ -2,18 +2,22 @@
 
 This plan defines when `pgvector_hypo` has enough evidence to be considered
 reliable on production-shaped PostgreSQL 16 workloads. It complements the fast
-regression suite; it does not replace it.
+regression suite; it does not replace it. For the planner and cost-model
+concepts behind this gate, read the
+[Issue #1 implementation explainer](issues/01-ivfflat-evidence-gate.md).
 
 ## Latest executed reference run
 
-The 2026-07-13 local reference run used PostgreSQL 16.14, pgvector 0.8.2,
-and 100,000 rows from each of SIFT, GloVe, and Last.fm. Across 324 combinations
-of operator class, list count, probes, filter selectivity, and limit, it had:
+The 2026-07-25 local reference run used PostgreSQL 16.14, pgvector 0.8.5,
+and 100,000 rows from each of SIFT, GloVe, and Last.fm. Across 870 combinations
+of operator class, list count, probe boundary, filter selectivity, and limit,
+it had:
 
 - 0 hypothetical-versus-physical plan mismatches;
-- 1.98% median and 4.73% p95 page error;
-- 1.60% median and 4.48% p95 startup-cost error;
-- 0.95% median and 4.03% p95 total-cost error.
+- 0.04% median, 0.17% p95, and 0.17% maximum page error;
+- 0.00% median, 0.10% p95, and 0.17% maximum startup-cost error;
+- 0.00% median, 0.10% p95, and 0.17% maximum total-cost error;
+- all safety checks passing and both TOAST startup-branch outcomes covered.
 
 The generated manifest, raw plans, and summary remain local ignored artifacts;
 rerun the harness to produce independently verifiable evidence for a release.
@@ -92,7 +96,8 @@ For each dataset and table variant, run:
 
 - `lists`: one quarter of the pgvector starting recommendation, the
   recommendation, and four times the recommendation, capped at 32,768;
-- `ivfflat.probes`: `1`, approximately `sqrt(lists)`, and `lists`;
+- `ivfflat.probes`: `1`, immediately below/at/above half of `lists`,
+  `lists`, and greater than `lists` (deduplicated for small list counts);
 - `LIMIT`: `1`, `10`, `100`, and `1000`;
 - PostgreSQL planner settings copied from the intended production environment.
 
@@ -112,7 +117,7 @@ hypothetical candidate active at the same time.
 ```sql
 SELECT pgvector_hypo_reset();
 
-EXPLAIN (FORMAT JSON, COSTS ON)
+EXPLAIN (FORMAT JSON, COSTS ON, SETTINGS ON)
 SELECT id
 FROM benchmark_vectors
 WHERE tenant_id = 42
@@ -131,7 +136,7 @@ FROM pgvector_hypo_create_index(
 
 SELECT * FROM pgvector_hypo_list_indexes;
 
-EXPLAIN (FORMAT JSON, COSTS ON)
+EXPLAIN (FORMAT JSON, COSTS ON, SETTINGS ON)
 SELECT id
 FROM benchmark_vectors
 WHERE tenant_id = 42
@@ -153,7 +158,7 @@ ON benchmark_vectors USING ivfflat
 SELECT pg_relation_size('benchmark_vectors_physical_ivfflat') /
        current_setting('block_size')::integer AS physical_pages;
 
-EXPLAIN (FORMAT JSON, COSTS ON)
+EXPLAIN (FORMAT JSON, COSTS ON, SETTINGS ON)
 SELECT id
 FROM benchmark_vectors
 WHERE tenant_id = 42
@@ -169,8 +174,25 @@ estimated rows, hypothetical pages, and physical pages. Also capture:
 - `server_version_num`;
 - the `vector` and `pgvector_hypo` extension versions;
 - `reltuples`, `relpages`, and the embedding column's `stanullfrac`;
-- relevant planner cost settings and all `ivfflat.*` settings;
+- relevant planner cost settings and all `ivfflat.*` settings from both
+  physical and hypothetical `EXPLAIN (SETTINGS ON)` phases;
 - dataset checksum and row count.
+
+## Why the TOAST startup branch needs a dedicated case
+
+[pgvector v0.8.5 starts with PostgreSQL's `genericcostestimate()`](https://github.com/pgvector/pgvector/blob/v0.8.5/src/ivfflat.c#L82-L151),
+adjusts index I/O, and scales IVFFlat startup cost by
+`min(probes / lists, 1)`. It has an
+additional branch when the visited index pages exceed the heap pages and the
+probe ratio is below one half. High-dimensional vectors are often stored in a
+TOAST relation, so the heap's `relpages` can be small while the IVFFlat index is
+large.
+
+The automated gate therefore adds a deterministic `vector(2000)` L2 workload.
+Low probes cross into the adjustment; probes at and above half of lists remain
+on the other side. The report fails unless both outcomes were observed. This
+is branch evidence derived from the physical index pages and heap pages, not a
+mock of the cost function.
 
 ## Release acceptance criteria
 
@@ -214,7 +236,9 @@ transactions on one connection. Keep session A open after registration; query
 ## Automation levels
 
 1. **Pull requests:** the existing deterministic SQL regression on PostgreSQL
-   16 with pgvector 0.8.0 and 0.8.5.
+   16 with pgvector 0.8.0 and 0.8.5. Run `make pycheck` for the pure evidence
+   contract and `make evidencecheck EVIDENCE_DSN=...` when planner evidence is
+   required.
 2. **Nightly:** 100,000-row samples from SIFT, GloVe, Last.fm, and DBpedia,
    including filters, NULLs, partitions, and the full parameter matrix.
 3. **Release candidate:** full datasets, physical index builds repeated three

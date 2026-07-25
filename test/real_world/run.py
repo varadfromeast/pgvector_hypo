@@ -7,7 +7,6 @@ import argparse
 import hashlib
 import json
 import math
-import statistics
 import sys
 import urllib.request
 from dataclasses import asdict, dataclass
@@ -20,7 +19,16 @@ import psycopg
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from planner_evidence import compare_plans, configure_planner
+from application.run import run as run_application_contract
+from planner_evidence import (
+    compare_plans,
+    configure_planner,
+    halfvec_boundary_matrix_covered,
+    opclass_coverage,
+    probe_boundary_values,
+    summarize_evidence,
+    uses_toast_startup_adjustment,
+)
 
 
 SCHEMA = "pgvector_hypo_real_world"
@@ -32,6 +40,7 @@ class DatasetSpec:
     table: str
     opclass: str
     operator: str
+    storage_type: str = "vector"
 
 
 DATASETS = {
@@ -54,6 +63,12 @@ FILTERS = {
 }
 
 
+@dataclass(frozen=True)
+class Explanation:
+    plan: dict[str, Any]
+    settings: dict[str, Any]
+
+
 @dataclass
 class PlanObservation:
     dataset: str
@@ -72,6 +87,9 @@ class PlanObservation:
     physical_total_cost: float
     hypothetical_total_cost: float
     total_cost_error: float
+    toast_startup_adjustment: bool
+    physical_settings: dict[str, Any]
+    hypothetical_settings: dict[str, Any]
     physical_plan: dict[str, Any]
     hypothetical_plan: dict[str, Any]
 
@@ -80,9 +98,28 @@ class PlanObservation:
 class PageObservation:
     dataset: str
     lists: int
+    heap_pages: int
     physical_pages: int
     hypothetical_pages: int
     page_error: float
+
+
+@dataclass(frozen=True)
+class ExperimentMatrix:
+    limits: tuple[int, ...]
+    filters: tuple[str, ...]
+    list_counts: tuple[int, ...]
+
+    def __post_init__(self) -> None:
+        if not self.limits or not self.filters or not self.list_counts:
+            raise ValueError("evidence experiment matrix dimensions must not be empty")
+
+
+@dataclass
+class ExperimentResult:
+    baselines: list[dict[str, Any]]
+    plans: list[PlanObservation]
+    pages: list[PageObservation]
 
 
 def csv_values(value: str) -> list[str]:
@@ -105,7 +142,7 @@ def parse_args() -> argparse.Namespace:
         help="Comma-separated ANN Benchmarks dataset names.",
     )
     parser.add_argument("--rows", type=int, default=10_000)
-    parser.add_argument("--limits", default="1,10,100")
+    parser.add_argument("--limits", default="1,10,100,1000")
     parser.add_argument(
         "--filters",
         default="all,category_10pct,tenant_1pct,tenant_0_1pct",
@@ -134,6 +171,14 @@ def parse_args() -> argparse.Namespace:
 
     if args.rows < 1:
         parser.error("--rows must be positive")
+    if not csv_values(args.datasets):
+        parser.error("--datasets must contain at least one dataset")
+    if not csv_values(args.filters):
+        parser.error("--filters must contain at least one filter")
+    if not csv_values(args.limits):
+        parser.error("--limits must contain at least one value")
+    if not csv_values(args.list_multipliers):
+        parser.error("--list-multipliers must contain at least one value")
     unknown_datasets = set(csv_values(args.datasets)) - set(DATASETS)
     if unknown_datasets:
         parser.error(f"unknown datasets: {', '.join(sorted(unknown_datasets))}")
@@ -253,20 +298,89 @@ def load_dataset(
     return rows, dimensions, query
 
 
+def load_halfvec_ann_dataset(
+    connection: psycopg.Connection[Any],
+    dataset_path: Path,
+    requested_rows: int,
+) -> tuple[DatasetSpec, int, int, str]:
+    """Load the SIFT L2 source as an additional halfvec relation."""
+    spec = DatasetSpec(
+        "sift-128-euclidean-halfvec-l2",
+        "sift_halfvec",
+        "halfvec_l2_ops",
+        "<->",
+        "halfvec",
+    )
+    with h5py.File(dataset_path, "r") as dataset:
+        train = dataset["train"]
+        test = dataset["test"]
+        rows = min(requested_rows, int(train.shape[0]))
+        dimensions = int(train.shape[1])
+        query = vector_literal(test[0])
+
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"""
+                CREATE TABLE {table_name(spec)} (
+                    id bigint PRIMARY KEY,
+                    embedding halfvec({dimensions}) NOT NULL,
+                    tenant_id integer GENERATED ALWAYS AS ((id % 1000)::integer) STORED,
+                    category_id integer GENERATED ALWAYS AS ((id % 10)::integer) STORED
+                )
+                """
+            )
+            print(
+                f"load {spec.name}: {rows:,} rows x {dimensions}", flush=True
+            )
+            with cursor.copy(
+                f"COPY {table_name(spec)} (id, embedding) FROM STDIN"
+            ) as copy:
+                for start in range(0, rows, 1000):
+                    stop = min(start + 1000, rows)
+                    for offset, vector in enumerate(
+                        train[start:stop], start=start
+                    ):
+                        copy.write_row((offset, vector_literal(vector)))
+            cursor.execute(f"ANALYZE {table_name(spec)}")
+    return spec, rows, dimensions, query
+
+
+def relation_statistics(
+    connection: psycopg.Connection[Any], spec: DatasetSpec
+) -> dict[str, float | int]:
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT reltuples, relpages FROM pg_class WHERE oid = %s::regclass",
+            (f"{SCHEMA}.{spec.table}",),
+        )
+        reltuples, relpages = cursor.fetchone()
+        cursor.execute(
+            "SELECT null_frac FROM pg_stats "
+            "WHERE schemaname = %s AND tablename = %s AND attname = 'embedding'",
+            (SCHEMA, spec.table),
+        )
+        row = cursor.fetchone()
+    return {
+        "reltuples": float(reltuples),
+        "relpages": int(relpages),
+        "embedding_stanullfrac": float(row[0]) if row is not None else 0.0,
+    }
+
+
 def explain(
     cursor: psycopg.Cursor[Any],
     spec: DatasetSpec,
     query_vector: str,
     filter_name: str,
     limit: int,
-) -> dict[str, Any]:
+) -> Explanation:
     cursor.execute(
         f"""
-        EXPLAIN (FORMAT JSON, COSTS ON)
+        EXPLAIN (FORMAT JSON, COSTS ON, SETTINGS ON)
         SELECT id
         FROM {table_name(spec)}
         {FILTERS[filter_name]}
-        ORDER BY embedding {spec.operator} %s::vector
+        ORDER BY embedding {spec.operator} %s::{spec.storage_type}
         LIMIT {limit}
         """,
         (query_vector,),
@@ -274,7 +388,10 @@ def explain(
     document = cursor.fetchone()[0]
     if isinstance(document, str):
         document = json.loads(document)
-    return document[0]["Plan"]
+    return Explanation(
+        plan=document[0]["Plan"],
+        settings=dict(document[0].get("Settings", {})),
+    )
 
 
 def relative_error(expected: float, actual: float) -> float:
@@ -294,36 +411,40 @@ def lists_values(rows: int, multipliers: list[float]) -> list[int]:
 
 
 def probes_values(lists: int) -> list[int]:
-    return sorted({1, max(1, int(round(math.sqrt(lists)))), lists})
+    return list(probe_boundary_values(lists))
 
 
-def run_dataset(
+def run_evidence_experiment(
     connection: psycopg.Connection[Any],
     spec: DatasetSpec,
     rows: int,
     query_vector: str,
-    limits: list[int],
-    filters: list[str],
-    multipliers: list[float],
-) -> tuple[list[dict[str, Any]], list[PlanObservation], list[PageObservation]]:
+    matrix: ExperimentMatrix,
+) -> ExperimentResult:
     baselines: list[dict[str, Any]] = []
     plans: list[PlanObservation] = []
     pages: list[PageObservation] = []
 
     with connection.cursor() as cursor:
-        for filter_name in filters:
-            for limit in limits:
+        cursor.execute(
+            "SELECT relpages FROM pg_class WHERE oid = %s::regclass",
+            (f"{SCHEMA}.{spec.table}",),
+        )
+        heap_pages = int(cursor.fetchone()[0])
+        for filter_name in matrix.filters:
+            for limit in matrix.limits:
                 baseline = explain(cursor, spec, query_vector, filter_name, limit)
                 baselines.append(
                     {
                         "dataset": spec.name,
                         "filter_name": filter_name,
                         "limit": limit,
-                        "plan": baseline,
+                        "plan": baseline.plan,
+                        "settings": baseline.settings,
                     }
                 )
 
-        for lists in lists_values(rows, multipliers):
+        for lists in matrix.list_counts:
             print(f"compare {spec.name}: lists={lists}", flush=True)
             index_name = f"{spec.table}_physical_ivfflat"
             cursor.execute(
@@ -340,14 +461,14 @@ def run_dataset(
             )
             physical_pages = int(cursor.fetchone()[0])
 
-            physical_plans: dict[tuple[int, int, str], dict[str, Any]] = {}
+            physical_plans: dict[tuple[int, int, str], Explanation] = {}
             for probes in probes_values(lists):
                 cursor.execute(
                     "SELECT set_config('ivfflat.probes', %s, false)",
                     (str(probes),),
                 )
-                for filter_name in filters:
-                    for limit in limits:
+                for filter_name in matrix.filters:
+                    for limit in matrix.limits:
                         physical_plans[(probes, limit, filter_name)] = explain(
                             cursor, spec, query_vector, filter_name, limit
                         )
@@ -373,6 +494,7 @@ def run_dataset(
                 PageObservation(
                     dataset=spec.name,
                     lists=lists,
+                    heap_pages=heap_pages,
                     physical_pages=physical_pages,
                     hypothetical_pages=hypothetical_pages,
                     page_error=relative_error(physical_pages, hypothetical_pages),
@@ -384,15 +506,15 @@ def run_dataset(
                     "SELECT set_config('ivfflat.probes', %s, false)",
                     (str(probes),),
                 )
-                for filter_name in filters:
-                    for limit in limits:
-                        physical_plan = physical_plans[(probes, limit, filter_name)]
-                        hypothetical_plan = explain(
+                for filter_name in matrix.filters:
+                    for limit in matrix.limits:
+                        physical = physical_plans[(probes, limit, filter_name)]
+                        hypothetical = explain(
                             cursor, spec, query_vector, filter_name, limit
                         )
                         comparison = compare_plans(
-                            physical_plan,
-                            hypothetical_plan,
+                            physical.plan,
+                            hypothetical.plan,
                             index_markers=(
                                 "physical_ivfflat",
                                 "pgvector_hypo",
@@ -415,98 +537,243 @@ def run_dataset(
                                 physical_node=comparison.expected.scan_node,
                                 hypothetical_node=comparison.actual.scan_node,
                                 physical_startup_cost=float(
-                                    physical_plan["Startup Cost"]
+                                    physical.plan["Startup Cost"]
                                 ),
                                 hypothetical_startup_cost=float(
-                                    hypothetical_plan["Startup Cost"]
+                                    hypothetical.plan["Startup Cost"]
                                 ),
                                 startup_cost_error=relative_error(
-                                    float(physical_plan["Startup Cost"]),
-                                    float(hypothetical_plan["Startup Cost"]),
+                                    float(physical.plan["Startup Cost"]),
+                                    float(hypothetical.plan["Startup Cost"]),
                                 ),
-                                physical_total_cost=float(physical_plan["Total Cost"]),
+                                physical_total_cost=float(
+                                    physical.plan["Total Cost"]
+                                ),
                                 hypothetical_total_cost=float(
-                                    hypothetical_plan["Total Cost"]
+                                    hypothetical.plan["Total Cost"]
                                 ),
                                 total_cost_error=relative_error(
-                                    float(physical_plan["Total Cost"]),
-                                    float(hypothetical_plan["Total Cost"]),
+                                    float(physical.plan["Total Cost"]),
+                                    float(hypothetical.plan["Total Cost"]),
                                 ),
-                                physical_plan=physical_plan,
-                                hypothetical_plan=hypothetical_plan,
+                                toast_startup_adjustment=(
+                                    uses_toast_startup_adjustment(
+                                        index_pages=physical_pages,
+                                        heap_pages=heap_pages,
+                                        probes=probes,
+                                        lists=lists,
+                                    )
+                                ),
+                                physical_settings=physical.settings,
+                                hypothetical_settings=hypothetical.settings,
+                                physical_plan=physical.plan,
+                                hypothetical_plan=hypothetical.plan,
                             )
                         )
             cursor.execute("SELECT pgvector_hypo_reset()")
 
-    return baselines, plans, pages
+    return ExperimentResult(baselines=baselines, plans=plans, pages=pages)
 
 
-def percentile(values: list[float], fraction: float) -> float:
-    if not values:
-        return 0.0
-    ordered = sorted(values)
-    index = max(0, math.ceil(len(ordered) * fraction) - 1)
-    return ordered[index]
+def load_toast_boundary(
+    connection: psycopg.Connection[Any], rows: int = 1_000
+) -> tuple[DatasetSpec, int, str]:
+    """Create a deterministic high-dimensional table that crosses the TOAST branch."""
+    spec = DatasetSpec(
+        "synthetic-2000-toasted-l2", "toast_l2", "vector_l2_ops", "<->"
+    )
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"CREATE TABLE {table_name(spec)} "
+            "(id bigint PRIMARY KEY, embedding vector(2000) NOT NULL)"
+        )
+        cursor.execute(
+            f"""
+            INSERT INTO {table_name(spec)} (id, embedding)
+            SELECT row_id,
+                   ARRAY(
+                       SELECT (((row_id * 31 + dimension * 17) %% 1009)::float8 / 1009)
+                       FROM generate_series(1, 2000) AS dimension
+                       ORDER BY dimension
+                   )::vector
+            FROM generate_series(1, %s) AS row_id
+            """,
+            (rows,),
+        )
+        cursor.execute(f"ANALYZE {table_name(spec)}")
+    query_vector = "[" + ",".join(
+        str(((dimension * 17) % 1009) / 1009) for dimension in range(1, 2001)
+    ) + "]"
+    return spec, rows, query_vector
+
+
+def load_halfvec_workload(
+    connection: psycopg.Connection[Any],
+    *,
+    name: str,
+    table: str,
+    dimensions: int,
+    rows: int,
+    null_heavy: bool = False,
+) -> tuple[DatasetSpec, int, str]:
+    """Create one deterministic halfvec storage/page-layout workload."""
+    spec = DatasetSpec(name, table, "halfvec_l2_ops", "<->", "halfvec")
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"CREATE TABLE {table_name(spec)} "
+            f"(id bigint PRIMARY KEY, embedding halfvec({dimensions}))"
+        )
+        if rows:
+            null_expression = "row_id %% 2 = 0" if null_heavy else "false"
+            cursor.execute(
+                f"""
+                INSERT INTO {table_name(spec)} (id, embedding)
+                SELECT row_id,
+                       CASE WHEN {null_expression} THEN NULL
+                            ELSE ARRAY(
+                                SELECT (((row_id * 31 + dimension * 17) %% 1009)::float8 / 1009)
+                                FROM generate_series(1, {dimensions}) AS dimension
+                                ORDER BY dimension
+                            )::halfvec
+                       END
+                FROM generate_series(1, %s) AS row_id
+                """,
+                (rows,),
+            )
+        cursor.execute(f"ANALYZE {table_name(spec)}")
+    query = "[" + ",".join(
+        str(((dimension * 17) % 1009) / 1009)
+        for dimension in range(1, dimensions + 1)
+    ) + "]"
+    return spec, rows, query
+
+
+def halfvec_max_plus_one_matches_physical_error(
+    connection: psycopg.Connection[Any],
+) -> bool:
+    """Require physical and hypothetical halfvec(4001) definitions to agree."""
+    spec = DatasetSpec(
+        "synthetic-halfvec-max-plus-one",
+        "halfvec_max_plus_one",
+        "halfvec_l2_ops",
+        "<->",
+        "halfvec",
+    )
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"CREATE TABLE {table_name(spec)} "
+            "(id bigint PRIMARY KEY, embedding halfvec(4001))"
+        )
+        statements = (
+            f"CREATE INDEX ON {table_name(spec)} USING ivfflat "
+            "(embedding halfvec_l2_ops) WITH (lists = 1)",
+            "SELECT * FROM pgvector_hypo_create_index(%s)",
+        )
+        errors: list[str | None] = []
+        for position, statement in enumerate(statements):
+            try:
+                if position == 0:
+                    cursor.execute(statement)
+                else:
+                    cursor.execute(statement, (statements[0],))
+            except psycopg.Error as error:
+                errors.append(error.sqlstate)
+            else:
+                errors.append(None)
+    return errors == ["54000", "54000"]
 
 
 def summarize(
-    plans: list[PlanObservation], pages: list[PageObservation]
+    plans: list[PlanObservation],
+    pages: list[PageObservation],
+    safety_results: dict[str, bool],
 ) -> dict[str, Any]:
-    page_errors = [observation.page_error for observation in pages]
-    startup_errors = [observation.startup_cost_error for observation in plans]
-    total_errors = [observation.total_cost_error for observation in plans]
-    mismatches = [observation for observation in plans if not observation.plan_agrees]
-    summary = {
-        "plan_cases": len(plans),
-        "plan_mismatches": len(mismatches),
-        "page_error_median": statistics.median(page_errors) if page_errors else 0.0,
-        "page_error_p95": percentile(page_errors, 0.95),
-        "startup_cost_error_median": (
-            statistics.median(startup_errors) if startup_errors else 0.0
+    evidence = summarize_evidence(
+        plan_cases=len(plans),
+        plan_mismatches=sum(not observation.plan_agrees for observation in plans),
+        page_errors=(observation.page_error for observation in pages),
+        startup_errors=(observation.startup_cost_error for observation in plans),
+        total_errors=(observation.total_cost_error for observation in plans),
+        safety_results=safety_results,
+        toast_adjustments=(
+            observation.toast_startup_adjustment
+            for observation in plans
+            if observation.dataset == "synthetic-2000-toasted-l2"
         ),
-        "startup_cost_error_p95": percentile(startup_errors, 0.95),
-        "total_cost_error_median": (
-            statistics.median(total_errors) if total_errors else 0.0
-        ),
-        "total_cost_error_p95": percentile(total_errors, 0.95),
-    }
-    summary["passed"] = bool(
-        summary["plan_mismatches"] == 0
-        and summary["page_error_median"] <= 0.10
-        and summary["page_error_p95"] <= 0.20
-        and summary["startup_cost_error_median"] <= 0.10
-        and summary["startup_cost_error_p95"] <= 0.20
-        and summary["total_cost_error_median"] <= 0.10
-        and summary["total_cost_error_p95"] <= 0.20
     )
-    return summary
+    return asdict(evidence)
 
 
 def markdown_report(
-    summary: dict[str, Any], pages: list[PageObservation]
+    summary: dict[str, Any],
+    pages: list[PageObservation],
+    plans: list[PlanObservation],
+    safety_results: dict[str, bool],
+    safety_error: str | None,
 ) -> str:
     status = "PASS" if summary["passed"] else "FAIL"
     lines = [
-        "# pgvector_hypo real-world validation",
+        "# pgvector_hypo physical-versus-hypothetical evidence",
         "",
         f"Overall: **{status}**",
         "",
         f"- Plan cases: {summary['plan_cases']}",
         f"- Plan mismatches: {summary['plan_mismatches']}",
-        f"- Page error median / p95: {summary['page_error_median']:.2%} / {summary['page_error_p95']:.2%}",
-        f"- Startup-cost error median / p95: {summary['startup_cost_error_median']:.2%} / {summary['startup_cost_error_p95']:.2%}",
-        f"- Total-cost error median / p95: {summary['total_cost_error_median']:.2%} / {summary['total_cost_error_p95']:.2%}",
+        "- Page error median / p95 / max: "
+        f"{summary['page_error']['median']:.2%} / "
+        f"{summary['page_error']['p95']:.2%} / "
+        f"{summary['page_error']['maximum']:.2%}",
+        "- Startup-cost error median / p95 / max: "
+        f"{summary['startup_cost_error']['median']:.2%} / "
+        f"{summary['startup_cost_error']['p95']:.2%} / "
+        f"{summary['startup_cost_error']['maximum']:.2%}",
+        "- Total-cost error median / p95 / max: "
+        f"{summary['total_cost_error']['median']:.2%} / "
+        f"{summary['total_cost_error']['p95']:.2%} / "
+        f"{summary['total_cost_error']['maximum']:.2%}",
+        "- TOAST startup branch adjusted / non-adjusted: "
+        f"{summary['toast_adjustment_cases']} / "
+        f"{summary['non_toast_adjustment_cases']}",
         "",
-        "## Page estimates",
+        "## Safety gate",
         "",
-        "| Dataset | Lists | Physical | Hypothetical | Error |",
-        "|---|---:|---:|---:|---:|",
     ]
+    for name, passed in safety_results.items():
+        lines.append(f"- [{'x' if passed else ' '}] `{name}`")
+    if safety_error:
+        lines.extend(["", f"Failure: `{safety_error}`"])
+    lines.extend(["", "## Planner-choice mismatches", ""])
+    mismatches = [observation for observation in plans if not observation.plan_agrees]
+    if not mismatches:
+        lines.append("None.")
+    else:
+        lines.extend(
+            [
+                "| Dataset | Lists | Probes | Limit | Filter | Physical | Hypothetical |",
+                "|---|---:|---:|---:|---|---|---|",
+            ]
+        )
+        for observation in mismatches:
+            lines.append(
+                f"| {observation.dataset} | {observation.lists} | "
+                f"{observation.probes} | {observation.limit} | "
+                f"{observation.filter_name} | {observation.physical_node} | "
+                f"{observation.hypothetical_node} |"
+            )
+    lines.extend(
+        [
+            "",
+            "## Page estimates",
+            "",
+            "| Dataset | Lists | Heap | Physical | Hypothetical | Error |",
+            "|---|---:|---:|---:|---:|---:|",
+        ]
+    )
     for observation in pages:
         lines.append(
             f"| {observation.dataset} | {observation.lists} | "
-            f"{observation.physical_pages} | {observation.hypothetical_pages} | "
-            f"{observation.page_error:.2%} |"
+            f"{observation.heap_pages} | {observation.physical_pages} | "
+            f"{observation.hypothetical_pages} | {observation.page_error:.2%} |"
         )
     lines.append("")
     return "\n".join(lines)
@@ -528,10 +795,16 @@ def extension_manifest(connection: psycopg.Connection[Any]) -> dict[str, Any]:
             "'work_mem', 'maintenance_work_mem') ORDER BY name"
         )
         settings = dict(cursor.fetchall())
+        cursor.execute(
+            "SELECT name, setting FROM pg_settings "
+            "WHERE name LIKE 'ivfflat.%' ORDER BY name"
+        )
+        ivfflat_settings = dict(cursor.fetchall())
     return {
         "server_version_num": server_version_num,
         "extensions": extensions,
         "settings": settings,
+        "ivfflat_settings": ivfflat_settings,
     }
 
 
@@ -566,25 +839,188 @@ def main() -> int:
                     "rows_loaded": rows,
                     "dimensions": dimensions,
                     "opclass": spec.opclass,
+                    "source": "ANN Benchmarks",
+                    "relation_statistics": relation_statistics(connection, spec),
                 }
             )
-            dataset_baselines, dataset_plans, dataset_pages = run_dataset(
+            dataset_result = run_evidence_experiment(
                 connection,
                 spec,
                 rows,
                 query_vector,
-                limits,
-                filters,
-                multipliers,
+                ExperimentMatrix(
+                    limits=tuple(limits),
+                    filters=tuple(filters),
+                    list_counts=tuple(lists_values(rows, multipliers)),
+                ),
             )
-            baselines.extend(dataset_baselines)
-            plans.extend(dataset_plans)
-            pages.extend(dataset_pages)
+            baselines.extend(dataset_result.baselines)
+            plans.extend(dataset_result.plans)
+            pages.extend(dataset_result.pages)
+
+        sift_source = DATASETS["sift-128-euclidean"]
+        halfvec_dataset_path = download_dataset(sift_source, args.cache_dir)
+        (
+            halfvec_ann_spec,
+            halfvec_ann_rows,
+            halfvec_ann_dimensions,
+            halfvec_ann_query,
+        ) = load_halfvec_ann_dataset(
+            connection, halfvec_dataset_path, args.rows
+        )
+        dataset_manifest.append(
+            {
+                "name": halfvec_ann_spec.name,
+                "path": str(halfvec_dataset_path),
+                "sha256": sha256(halfvec_dataset_path),
+                "rows_loaded": halfvec_ann_rows,
+                "dimensions": halfvec_ann_dimensions,
+                "opclass": halfvec_ann_spec.opclass,
+                "storage_type": halfvec_ann_spec.storage_type,
+                "source": "ANN Benchmarks SIFT-128 cast to halfvec",
+                "relation_statistics": relation_statistics(
+                    connection, halfvec_ann_spec
+                ),
+            }
+        )
+        halfvec_ann_result = run_evidence_experiment(
+            connection,
+            halfvec_ann_spec,
+            halfvec_ann_rows,
+            halfvec_ann_query,
+            ExperimentMatrix(
+                limits=tuple(limits),
+                filters=tuple(filters),
+                list_counts=(25, 100, 400),
+            ),
+        )
+        baselines.extend(halfvec_ann_result.baselines)
+        plans.extend(halfvec_ann_result.plans)
+        pages.extend(halfvec_ann_result.pages)
+
+        toast_spec, toast_rows, toast_query = load_toast_boundary(connection)
+        dataset_manifest.append(
+            {
+                "name": toast_spec.name,
+                "rows_loaded": toast_rows,
+                "dimensions": 2000,
+                "opclass": toast_spec.opclass,
+                "source": "deterministic synthetic TOAST boundary",
+                "sha256": hashlib.sha256(
+                    (
+                        f"rows={toast_rows};dimensions=2000;"
+                        "value=((row_id*31+dimension*17)%1009)/1009"
+                    ).encode("utf-8")
+                ).hexdigest(),
+                "checksum_scope": "generator definition",
+                "relation_statistics": relation_statistics(
+                    connection, toast_spec
+                ),
+            }
+        )
+        toast_result = run_evidence_experiment(
+            connection,
+            toast_spec,
+            toast_rows,
+            toast_query,
+            ExperimentMatrix(limits=(10,), filters=("all",), list_counts=(10,)),
+        )
+        baselines.extend(toast_result.baselines)
+        plans.extend(toast_result.plans)
+        pages.extend(toast_result.pages)
+
+        halfvec_workloads = (
+            ("synthetic-halfvec-min-empty", "halfvec_min_empty", 1, 0, False),
+            ("synthetic-halfvec-typical-small", "halfvec_typical_small", 129, 25, False),
+            (
+                "synthetic-halfvec-typical-large",
+                "halfvec_typical_large",
+                129,
+                max(10_000, args.rows),
+                False,
+            ),
+            (
+                "synthetic-halfvec-typical-null-heavy",
+                "halfvec_typical_null_heavy",
+                129,
+                max(10_000, args.rows),
+                True,
+            ),
+            ("synthetic-halfvec-max-empty", "halfvec_max_empty", 4000, 0, False),
+        )
+        for name, table, dimensions, workload_rows, null_heavy in halfvec_workloads:
+            halfvec_spec, halfvec_rows, halfvec_query = load_halfvec_workload(
+                connection,
+                name=name,
+                table=table,
+                dimensions=dimensions,
+                rows=workload_rows,
+                null_heavy=null_heavy,
+            )
+            dataset_manifest.append(
+                {
+                    "name": name,
+                    "rows_loaded": halfvec_rows,
+                    "dimensions": dimensions,
+                    "opclass": halfvec_spec.opclass,
+                    "storage_type": halfvec_spec.storage_type,
+                    "source": "deterministic synthetic halfvec workload",
+                    "null_heavy": null_heavy,
+                    "relation_statistics": relation_statistics(
+                        connection, halfvec_spec
+                    ),
+                }
+            )
+            halfvec_result = run_evidence_experiment(
+                connection,
+                halfvec_spec,
+                halfvec_rows,
+                halfvec_query,
+                ExperimentMatrix(limits=(10,), filters=("all",), list_counts=(1,)),
+            )
+            baselines.extend(halfvec_result.baselines)
+            plans.extend(halfvec_result.plans)
+            pages.extend(halfvec_result.pages)
+
+        halfvec_max_error_matches = halfvec_max_plus_one_matches_physical_error(
+            connection
+        )
 
         with connection.cursor() as cursor:
             cursor.execute("SELECT pgvector_hypo_reset()")
 
-    summary = summarize(plans, pages)
+    opclass_by_dataset = {
+        entry["name"]: entry["opclass"] for entry in dataset_manifest
+    }
+    observed_opclasses = {
+        opclass_by_dataset[observation.dataset]
+        for observation in plans
+        if observation.dataset in opclass_by_dataset
+    }
+    coverage_results = opclass_coverage(observed_opclasses)
+    halfvec_boundary_coverage = halfvec_boundary_matrix_covered(
+        (
+            observation.lists,
+            observation.probes,
+            observation.limit,
+            observation.filter_name,
+        )
+        for observation in plans
+        if observation.dataset == "sift-128-euclidean-halfvec-l2"
+    )
+    safety_error: str | None = None
+    try:
+        safety_results = run_application_contract(args.dsn)
+    except Exception as error:
+        safety_results = {"application_contract": False}
+        safety_error = f"{type(error).__name__}: {error}"
+    safety_results = {
+        **coverage_results,
+        "halfvec_boundary_matrix_covered": halfvec_boundary_coverage,
+        "halfvec_max_plus_one_error_matches_physical": halfvec_max_error_matches,
+        **safety_results,
+    }
+    summary = summarize(plans, pages, safety_results)
     manifest.update(
         {
             "generated_at": datetime.now(UTC).isoformat(),
@@ -605,6 +1041,10 @@ def main() -> int:
         json.dumps(
             {
                 "summary": summary,
+                "safety": {
+                    "checks": safety_results,
+                    "error": safety_error,
+                },
                 "pages": [asdict(observation) for observation in pages],
                 "plans": [asdict(observation) for observation in plans],
                 "baselines": baselines,
@@ -614,7 +1054,9 @@ def main() -> int:
         + "\n",
         encoding="utf-8",
     )
-    report = markdown_report(summary, pages)
+    report = markdown_report(
+        summary, pages, plans, safety_results, safety_error
+    )
     (args.output_dir / "summary.md").write_text(report, encoding="utf-8")
     print(report)
     print(f"Artifacts: {args.output_dir.resolve()}")

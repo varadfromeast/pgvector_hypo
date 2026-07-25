@@ -150,11 +150,59 @@ FROM pgvector_hypo_create_index(
     'CREATE INDEX ON too_wide USING ivfflat (embedding vector_l2_ops)'
 );
 
-CREATE TABLE unsupported_halfvec (embedding halfvec(3));
+CREATE TABLE halfvec_items (embedding halfvec(129) NOT NULL);
+
+INSERT INTO halfvec_items
+SELECT ARRAY(
+           SELECT (((row_id * 31 + dimension * 17) % 1009)::float8 / 1009)
+           FROM generate_series(1, 129) AS dimension
+           ORDER BY dimension
+       )::halfvec
+FROM generate_series(1, 1500) AS row_id;
+
+ANALYZE halfvec_items;
+
+CREATE INDEX halfvec_items_physical_ivfflat
+ON halfvec_items USING ivfflat (embedding halfvec_l2_ops) WITH (lists = 10);
+
+CREATE TEMP TABLE halfvec_physical_index AS
+SELECT (pg_relation_size('halfvec_items_physical_ivfflat') /
+        current_setting('block_size')::integer)::integer AS pages;
+
+DROP INDEX halfvec_items_physical_ivfflat;
+
+SELECT indexrelid > 0 AS halfvec_registered
+FROM pgvector_hypo_create_index(
+    'CREATE INDEX ON halfvec_items USING ivfflat '
+    '(embedding halfvec_l2_ops) WITH (lists = 10)'
+);
+
+SELECT abs(h.pages - p.pages)::numeric / p.pages <= 0.05
+       AS halfvec_pages_match_physical
+FROM pgvector_hypo_list_indexes h
+CROSS JOIN halfvec_physical_index p
+WHERE h.table_name = 'halfvec_items'::regclass;
+
+CREATE TABLE halfvec_min_dimensions (embedding halfvec(1));
+CREATE TABLE halfvec_max_dimensions (embedding halfvec(4000));
+CREATE TABLE halfvec_too_wide (embedding halfvec(4001));
+
+SELECT indexrelid > 0 AS halfvec_min_registered
+FROM pgvector_hypo_create_index(
+    'CREATE INDEX ON halfvec_min_dimensions USING ivfflat '
+    '(embedding halfvec_l2_ops) WITH (lists = 1)'
+);
+
+SELECT indexrelid > 0 AS halfvec_max_registered
+FROM pgvector_hypo_create_index(
+    'CREATE INDEX ON halfvec_max_dimensions USING ivfflat '
+    '(embedding halfvec_l2_ops) WITH (lists = 1)'
+);
 
 SELECT *
 FROM pgvector_hypo_create_index(
-    'CREATE INDEX ON unsupported_halfvec USING ivfflat (embedding halfvec_l2_ops)'
+    'CREATE INDEX ON halfvec_too_wide USING ivfflat '
+    '(embedding halfvec_l2_ops) WITH (lists = 1)'
 );
 
 SELECT *
@@ -354,6 +402,130 @@ CROSS JOIN cosine_zero_physical_index p
 WHERE h.table_name = 'cosine_zero_items'::regclass;
 
 SELECT pgvector_hypo_reset();
+
+CREATE TABLE packing_items (embedding vector(128) NOT NULL);
+
+INSERT INTO packing_items
+SELECT array_fill(1::real, ARRAY[128])::vector
+FROM generate_series(1, 1500);
+
+ANALYZE packing_items;
+
+CREATE INDEX packing_items_physical_ivfflat
+ON packing_items USING ivfflat (embedding vector_l2_ops) WITH (lists = 1);
+
+CREATE TEMP TABLE packing_physical_index AS
+SELECT (pg_relation_size('packing_items_physical_ivfflat') /
+        current_setting('block_size')::integer)::integer AS pages;
+
+DROP INDEX packing_items_physical_ivfflat;
+
+SELECT indexrelid > 0 AS packing_registered
+FROM pgvector_hypo_create_index(
+    'CREATE INDEX ON packing_items USING ivfflat (embedding vector_l2_ops) WITH (lists = 1)'
+) \gset
+\echo :packing_registered
+
+SELECT h.pages = p.pages AS pages_use_integer_item_capacity
+FROM pgvector_hypo_list_indexes h
+CROSS JOIN packing_physical_index p
+WHERE h.table_name = 'packing_items'::regclass \gset
+\echo :pages_use_integer_item_capacity
+
+SELECT pgvector_hypo_reset() \gset
+
+CREATE TABLE empty_packing_items (embedding vector(3));
+
+CREATE INDEX empty_packing_items_physical_ivfflat
+ON empty_packing_items USING ivfflat
+(embedding vector_l2_ops) WITH (lists = 40);
+
+CREATE TEMP TABLE empty_packing_physical_index AS
+SELECT (pg_relation_size('empty_packing_items_physical_ivfflat') /
+        current_setting('block_size')::integer)::integer AS pages;
+
+DROP INDEX empty_packing_items_physical_ivfflat;
+
+SELECT indexrelid > 0 AS empty_packing_registered
+FROM pgvector_hypo_create_index(
+    'CREATE INDEX ON empty_packing_items USING ivfflat (embedding vector_l2_ops) WITH (lists = 40)'
+) \gset
+\echo :empty_packing_registered
+
+SELECT h.pages = p.pages AS pages_keep_one_entry_page_per_list
+FROM pgvector_hypo_list_indexes h
+CROSS JOIN empty_packing_physical_index p
+WHERE h.table_name = 'empty_packing_items'::regclass \gset
+\echo :pages_keep_one_entry_page_per_list
+
+SELECT pgvector_hypo_reset() \gset
+
+CREATE TABLE tiny_capacity_items (embedding vector(2000) NOT NULL);
+
+INSERT INTO tiny_capacity_items
+VALUES (array_fill(1::real, ARRAY[2000])::vector);
+
+ANALYZE tiny_capacity_items;
+
+CREATE INDEX tiny_capacity_items_physical_ivfflat
+ON tiny_capacity_items USING ivfflat
+(embedding vector_l2_ops) WITH (lists = 2);
+
+CREATE TEMP TABLE tiny_capacity_physical_index AS
+SELECT (pg_relation_size('tiny_capacity_items_physical_ivfflat') /
+        current_setting('block_size')::integer)::integer AS pages;
+
+DROP INDEX tiny_capacity_items_physical_ivfflat;
+
+SELECT indexrelid > 0 AS tiny_capacity_registered
+FROM pgvector_hypo_create_index(
+    'CREATE INDEX ON tiny_capacity_items USING ivfflat (embedding vector_l2_ops) WITH (lists = 2)'
+) \gset
+\echo :tiny_capacity_registered
+
+SELECT h.pages = p.pages AS pages_keep_tiny_capacity_bounded
+FROM pgvector_hypo_list_indexes h
+CROSS JOIN tiny_capacity_physical_index p
+WHERE h.table_name = 'tiny_capacity_items'::regclass \gset
+\echo :pages_keep_tiny_capacity_bounded
+
+SELECT pgvector_hypo_reset() \gset
+
+CREATE TABLE occupancy_items (embedding vector(65) NOT NULL);
+
+INSERT INTO occupancy_items
+SELECT ARRAY(
+           SELECT (((row_id * 31 + dimension * 17) % 1009)::float8 / 1009)
+           FROM generate_series(1, 65) AS dimension
+           ORDER BY dimension
+       )::vector
+FROM generate_series(1, 10000) AS row_id;
+
+ANALYZE occupancy_items;
+
+CREATE INDEX occupancy_items_physical_ivfflat
+ON occupancy_items USING ivfflat (embedding vector_l2_ops) WITH (lists = 40);
+
+CREATE TEMP TABLE occupancy_physical_index AS
+SELECT (pg_relation_size('occupancy_items_physical_ivfflat') /
+        current_setting('block_size')::integer)::integer AS pages;
+
+DROP INDEX occupancy_items_physical_ivfflat;
+
+SELECT indexrelid > 0 AS occupancy_registered
+FROM pgvector_hypo_create_index(
+    'CREATE INDEX ON occupancy_items USING ivfflat (embedding vector_l2_ops) WITH (lists = 40)'
+) \gset
+\echo :occupancy_registered
+
+SELECT abs(h.pages - p.pages)::numeric / p.pages <= 0.02
+       AS pages_model_list_occupancy
+FROM pgvector_hypo_list_indexes h
+CROSS JOIN occupancy_physical_index p
+WHERE h.table_name = 'occupancy_items'::regclass \gset
+\echo :pages_model_list_occupancy
+
+SELECT pgvector_hypo_reset() \gset
 
 EXPLAIN (COSTS OFF)
 SELECT id FROM items ORDER BY embedding <-> '[0,0,0]'::vector LIMIT 5;

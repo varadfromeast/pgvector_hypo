@@ -5,6 +5,7 @@ MODULE_big = pgvector_hypo
 OBJS = \
 	src/pgvector_hypo.o \
 	src/ivfflat_model.o \
+	src/ivfflat_type.o \
 	src/planning_safety.o \
 	src/registration.o
 
@@ -17,11 +18,22 @@ PGXS := $(shell $(PG_CONFIG) --pgxs)
 include $(PGXS)
 
 APP_PYTHON ?= python3
+EVIDENCE_PYTHON ?= python3
+EVIDENCE_ROWS ?= 10000
+EVIDENCE_OUTPUT_DIR ?= artifacts/evidence
+EVIDENCE_ARGS ?=
 
-.PHONY: appcheck pycheck
+.PHONY: appcheck evidencecheck pycheck
 appcheck:
 	@test -n "$(APP_DSN)" || (echo "APP_DSN is required" >&2; exit 2)
 	@$(APP_PYTHON) test/application/run.py --dsn "$(APP_DSN)"
+
+evidencecheck:
+	@test -n "$(EVIDENCE_DSN)" || (echo "EVIDENCE_DSN is required" >&2; exit 2)
+	@$(EVIDENCE_PYTHON) test/real_world/run.py \
+		--dsn "$(EVIDENCE_DSN)" \
+		--rows "$(EVIDENCE_ROWS)" $(EVIDENCE_ARGS) \
+		--output-dir "$(EVIDENCE_OUTPUT_DIR)"
 
 pycheck:
 	@PYTHONPATH=test $(APP_PYTHON) -m unittest discover \
