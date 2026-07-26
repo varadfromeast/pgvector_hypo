@@ -25,8 +25,10 @@ EVIDENCE_SMOKE_OUTPUT_DIR ?= artifacts/evidence-smoke
 EVIDENCE_ARGS ?=
 ARCHITECTURE_DSN ?= postgresql:///postgres
 ARCHITECTURE_ARGS ?=
+PACKAGE_VERSION ?= $(EXTVERSION)
+DIST_DIR ?= dist
 
-.PHONY: appcheck architecturebench evidencecheck evidenceintegration evidencesmoke pycheck
+.PHONY: appcheck architecturebench evidencecheck evidenceintegration evidencesmoke package package-deb pycheck
 appcheck:
 	@test -n "$(APP_DSN)" || (echo "APP_DSN is required" >&2; exit 2)
 	@$(APP_PYTHON) test/application/run.py --dsn "$(APP_DSN)"
@@ -52,6 +54,16 @@ evidencesmoke:
 	@$(EVIDENCE_PYTHON) test/real_world/smoke.py \
 		--dsn "$(EVIDENCE_DSN)" \
 		--output-dir "$(EVIDENCE_SMOKE_OUTPUT_DIR)" $(EVIDENCE_ARGS)
+
+package:
+	@PG_CONFIG="$(PG_CONFIG)" \
+		./packaging/build-binary-package.sh \
+		"$(PACKAGE_VERSION)" "$(DIST_DIR)"
+
+package-deb:
+	@PG_CONFIG="$(PG_CONFIG)" \
+		./packaging/build-deb-package.sh \
+		"$(PACKAGE_VERSION)" "$(DIST_DIR)"
 
 pycheck:
 	@PYTHONPATH=test $(APP_PYTHON) -m unittest discover \

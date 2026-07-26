@@ -1,0 +1,178 @@
+name: release packages
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: PostgreSQL 16 package / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - macos-14
+
+    steps:
+      - name: Check out pgvector_hypo
+        uses: actions/checkout@v7
+
+      - name: Validate release version
+        shell: bash
+        run: |
+          extension_version="$(
+            sed -n "s/^default_version = '\\([^']*\\)'/\\1/p" \
+              pgvector_hypo.control
+          )"
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]] &&
+             [[ "$GITHUB_REF_NAME" != "v${extension_version}" ]]; then
+            echo "tag ${GITHUB_REF_NAME} does not match ${extension_version}" >&2
+            exit 1
+          fi
+          echo "PACKAGE_VERSION=${extension_version}" >> "$GITHUB_ENV"
+
+      - name: Install PostgreSQL 16 on Linux
+        if: runner.os == 'Linux'
+        uses: ankane/setup-postgres@v1
+        with:
+          postgres-version: 16
+          dev-files: true
+
+      - name: Select PostgreSQL 16 on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: echo "PG_CONFIG=$(command -v pg_config)" >> "$GITHUB_ENV"
+
+      - name: Install PostgreSQL 16 on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          brew install postgresql@16
+          pg_bin="$(brew --prefix postgresql@16)/bin"
+          echo "$pg_bin" >> "$GITHUB_PATH"
+          echo "PG_CONFIG=$pg_bin/pg_config" >> "$GITHUB_ENV"
+
+      - name: Check out pgvector 0.8.5
+        uses: actions/checkout@v7
+        with:
+          repository: pgvector/pgvector
+          ref: v0.8.5
+          path: pgvector
+
+      - name: Build and install pgvector on Linux
+        if: runner.os == 'Linux'
+        working-directory: pgvector
+        shell: bash
+        run: |
+          make PG_CONFIG="$PG_CONFIG"
+          sudo make install PG_CONFIG="$PG_CONFIG"
+
+      - name: Build and install pgvector on macOS
+        if: runner.os == 'macOS'
+        working-directory: pgvector
+        shell: bash
+        run: |
+          make PG_CONFIG="$PG_CONFIG"
+          make install PG_CONFIG="$PG_CONFIG"
+
+      - name: Build binary packages
+        shell: bash
+        run: |
+          mkdir -p dist
+          packaging/build-binary-package.sh "$PACKAGE_VERSION" dist
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            packaging/build-deb-package.sh "$PACKAGE_VERSION" dist
+            dpkg-deb --info dist/*.deb
+            dpkg-deb --contents dist/*.deb
+          fi
+
+      - name: Verify staged compiler-free installation
+        shell: bash
+        run: |
+          archive="$(find dist -name '*.tar.gz' -print -quit)"
+          extract_dir="$RUNNER_TEMP/package-extract"
+          stage_dir="$RUNNER_TEMP/package-stage"
+          mkdir -p "$extract_dir" "$stage_dir"
+          tar -xzf "$archive" -C "$extract_dir"
+          package_dir="$(find "$extract_dir" -mindepth 1 -maxdepth 1 -type d)"
+          DESTDIR="$stage_dir" PG_CONFIG="$PG_CONFIG" "$package_dir/install.sh"
+          test -f "$stage_dir$("$PG_CONFIG" --pkglibdir)/pgvector_hypo.$(
+            if [[ "$RUNNER_OS" == "macOS" ]]; then
+              echo dylib
+            else
+              echo so
+            fi
+          )"
+          test -f \
+            "$stage_dir$("$PG_CONFIG" --sharedir)/extension/pgvector_hypo.control"
+          test -f \
+            "$stage_dir$("$PG_CONFIG" --sharedir)/extension/pgvector_hypo--${PACKAGE_VERSION}.sql"
+
+      - name: Install package and load it in PostgreSQL
+        shell: bash
+        run: |
+          archive="$(find dist -name '*.tar.gz' -print -quit)"
+          extract_dir="$RUNNER_TEMP/package-runtime"
+          mkdir -p "$extract_dir"
+          tar -xzf "$archive" -C "$extract_dir"
+          package_dir="$(find "$extract_dir" -mindepth 1 -maxdepth 1 -type d)"
+          PG_CONFIG="$PG_CONFIG" "$package_dir/install.sh"
+
+          data_dir="$RUNNER_TEMP/pgvector-hypo-package-data"
+          socket_dir="$RUNNER_TEMP/pgvector-hypo-package-socket"
+          mkdir -p "$socket_dir"
+          initdb -D "$data_dir" --no-locale
+          pg_ctl -D "$data_dir" \
+            -o "-k $socket_dir -p 55432" -w start
+          trap 'pg_ctl -D "$data_dir" -m fast -w stop' EXIT
+          createdb -h "$socket_dir" -p 55432 package_test
+          psql -v ON_ERROR_STOP=1 \
+            -h "$socket_dir" -p 55432 -d package_test <<'SQL'
+          CREATE EXTENSION vector;
+          CREATE EXTENSION pgvector_hypo;
+          SELECT count(*) = 0 AS registry_starts_empty
+          FROM pgvector_hypo_list_indexes;
+          SQL
+
+      - name: Upload package assets
+        uses: actions/upload-artifact@v6
+        with:
+          name: packages-${{ runner.os }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out pgvector_hypo
+        uses: actions/checkout@v7
+
+      - name: Download package assets
+        uses: actions/download-artifact@v7
+        with:
+          pattern: packages-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --verify-tag \
+            --title "pgvector_hypo ${GITHUB_REF_NAME#v}" \
+            --generate-notes
