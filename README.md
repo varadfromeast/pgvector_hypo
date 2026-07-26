@@ -42,24 +42,23 @@ sudo apt install ./postgresql-16-pgvector-hypo_0.1.0-1_amd64.deb
 The package depends on `postgresql-16` and `postgresql-16-pgvector` 0.8.0 or
 newer.
 
-#### macOS
+#### macOS on Apple Silicon
 
-Choose the archive matching `uname -m`: `arm64` for Apple Silicon or `x86_64`
-for Intel.
+The current macOS binary supports `arm64` (`uname -m` on Apple Silicon).
 
 ```bash
 VERSION=0.1.0
-ARCH="$(uname -m)"
-curl -LO "https://github.com/varadfromeast/pgvector_hypo/releases/download/v${VERSION}/pgvector_hypo-${VERSION}-pg16-macos-${ARCH}.tar.gz"
-curl -LO "https://github.com/varadfromeast/pgvector_hypo/releases/download/v${VERSION}/pgvector_hypo-${VERSION}-pg16-macos-${ARCH}.tar.gz.sha256"
-shasum -a 256 -c "pgvector_hypo-${VERSION}-pg16-macos-${ARCH}.tar.gz.sha256"
-tar -xzf "pgvector_hypo-${VERSION}-pg16-macos-${ARCH}.tar.gz"
+curl -LO "https://github.com/varadfromeast/pgvector_hypo/releases/download/v${VERSION}/pgvector_hypo-${VERSION}-pg16-macos-arm64.tar.gz"
+curl -LO "https://github.com/varadfromeast/pgvector_hypo/releases/download/v${VERSION}/pgvector_hypo-${VERSION}-pg16-macos-arm64.tar.gz.sha256"
+shasum -a 256 -c "pgvector_hypo-${VERSION}-pg16-macos-arm64.tar.gz.sha256"
+tar -xzf "pgvector_hypo-${VERSION}-pg16-macos-arm64.tar.gz"
 PG_CONFIG=/path/to/postgresql-16/bin/pg_config \
-  "./pgvector_hypo-${VERSION}-pg16-macos-${ARCH}/install.sh"
+  "./pgvector_hypo-${VERSION}-pg16-macos-arm64/install.sh"
 ```
 
 The installer checks the PostgreSQL major version, operating system, CPU
-architecture, and pgvector dependency before copying files.
+architecture, and pgvector dependency before copying files. Intel macOS
+currently uses the source installation below.
 
 ### Installation from source
 

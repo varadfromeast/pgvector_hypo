@@ -7,6 +7,10 @@ PostgreSQL server headers. They remain specific to:
 - the operating system and CPU architecture named in the artifact;
 - pgvector 0.8.x installed for the same PostgreSQL installation.
 
+The `v0.1.0` release workflow publishes Linux x86-64, Debian amd64, and macOS
+Apple Silicon artifacts. Other operating systems and architectures use the
+source installation until a matching runner and load test are added.
+
 ## Build an archive
 
 ```bash
