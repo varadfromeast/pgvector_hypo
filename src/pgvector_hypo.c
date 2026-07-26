@@ -101,8 +101,31 @@ pgvector_hypo_get_relation_info(PlannerInfo *root, Oid relation_oid,
 
 		if (relation->rd_rel->relkind == RELKIND_RELATION ||
 			relation->rd_rel->relkind == RELKIND_MATVIEW)
-			(void) registration_add_relation_indexes(
-				relation, rel, relation_oid);
+		{
+			RelOptInfo *saved_relation;
+
+			/*
+			 * PostgreSQL invokes this hook before build_simple_rel() publishes
+			 * the current RelOptInfo. Predicate selectivity needs that lookup,
+			 * so lend the in-progress relation to our derivation and restore
+			 * the planner array before chaining the hook.
+			 */
+			Assert(rel->relid > 0 &&
+				   rel->relid < root->simple_rel_array_size);
+			saved_relation = root->simple_rel_array[rel->relid];
+			Assert(saved_relation == NULL || saved_relation == rel);
+			root->simple_rel_array[rel->relid] = rel;
+			PG_TRY();
+			{
+				(void) registration_add_relation_indexes(
+					relation, root, rel, relation_oid);
+			}
+			PG_FINALLY();
+			{
+				root->simple_rel_array[rel->relid] = saved_relation;
+			}
+			PG_END_TRY();
+		}
 		table_close(relation, AccessShareLock);
 	}
 
@@ -244,7 +267,7 @@ put_registration_info(const RegistrationInfo *info, void *context)
 	values[2] = Int16GetDatum(info->attnum);
 	values[3] = Int32GetDatum(info->lists);
 	values[4] = Int32GetDatum(info->dimensions);
-	values[5] = Int32GetDatum((int32) info->pages);
+	values[5] = Int64GetDatum((int64) info->pages);
 	values[6] = CStringGetTextDatum(info->name);
 	tuplestore_putvalues(
 		list_context->tuple_store, list_context->tuple_description,
@@ -283,7 +306,7 @@ pgvector_hypo_list(PG_FUNCTION_ARGS)
 	TupleDescInitEntry(
 		tuple_description, (AttrNumber) 5, "dimensions", INT4OID, -1, 0);
 	TupleDescInitEntry(
-		tuple_description, (AttrNumber) 6, "pages", INT4OID, -1, 0);
+		tuple_description, (AttrNumber) 6, "pages", INT8OID, -1, 0);
 	TupleDescInitEntry(
 		tuple_description, (AttrNumber) 7, "name", TEXTOID, -1, 0);
 	tuple_store = tuplestore_begin_heap(true, false, work_mem);

@@ -21,11 +21,12 @@ APP_PYTHON ?= python3
 EVIDENCE_PYTHON ?= python3
 EVIDENCE_ROWS ?= 10000
 EVIDENCE_OUTPUT_DIR ?= artifacts/evidence
+EVIDENCE_SMOKE_OUTPUT_DIR ?= artifacts/evidence-smoke
 EVIDENCE_ARGS ?=
 ARCHITECTURE_DSN ?= postgresql:///postgres
 ARCHITECTURE_ARGS ?=
 
-.PHONY: appcheck architecturebench evidencecheck pycheck
+.PHONY: appcheck architecturebench evidencecheck evidenceintegration evidencesmoke pycheck
 appcheck:
 	@test -n "$(APP_DSN)" || (echo "APP_DSN is required" >&2; exit 2)
 	@$(APP_PYTHON) test/application/run.py --dsn "$(APP_DSN)"
@@ -41,6 +42,17 @@ evidencecheck:
 		--rows "$(EVIDENCE_ROWS)" $(EVIDENCE_ARGS) \
 		--output-dir "$(EVIDENCE_OUTPUT_DIR)"
 
+evidenceintegration:
+	@test -n "$(EVIDENCE_DSN)" || (echo "EVIDENCE_DSN is required" >&2; exit 2)
+	@$(EVIDENCE_PYTHON) test/real_world/integration.py \
+		--dsn "$(EVIDENCE_DSN)"
+
+evidencesmoke:
+	@test -n "$(EVIDENCE_DSN)" || (echo "EVIDENCE_DSN is required" >&2; exit 2)
+	@$(EVIDENCE_PYTHON) test/real_world/smoke.py \
+		--dsn "$(EVIDENCE_DSN)" \
+		--output-dir "$(EVIDENCE_SMOKE_OUTPUT_DIR)" $(EVIDENCE_ARGS)
+
 pycheck:
 	@PYTHONPATH=test $(APP_PYTHON) -m unittest discover \
-		-s test -p 'test_planner_evidence.py'
+		-s test -p 'test_*.py'

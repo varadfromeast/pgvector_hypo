@@ -47,6 +47,9 @@ SELECT * FROM pgvector_hypo_create_index(
 
 The quoted `CREATE INDEX` is input text. The extension parses it with
 PostgreSQL, but does not run the physical index-definition path.
+The current role must still own the relation, just as for physical
+`CREATE INDEX`. An omitted `TABLESPACE` captures PostgreSQL's current default
+index tablespace for later costing; explicit `TABLESPACE` is not modeled.
 
 Registration does not:
 
@@ -79,6 +82,25 @@ page estimate, access-method capabilities, and cost callback.
 After injection, PostgreSQL's ordinary path generation and cost comparison take
 over. A sequential scan plus sort can still win.
 
+### Partial-index eligibility
+
+A partial index stores only rows satisfying its `WHERE` predicate.
+Registration retains PostgreSQL's transformed, immutable predicate tree. Each
+planning pass publishes a fresh copy as `IndexOptInfo.indpred` in implicit-AND
+form.
+
+PostgreSQL performs its normal implication proof. `predOK` becomes true only
+when query restrictions imply `indpred`; `indrestrictinfo` then retains
+restrictions that still need evaluation after predicate-redundant conditions
+are removed. The extension does not compare SQL strings. Exact and stronger
+restrictions can qualify, while missing, weaker, contradictory, `IS NOT NULL`,
+and generic-parameter restrictions do not prove an equality predicate.
+
+This behavior applies to all seven supported official opclasses, ordinary and
+expression keys, materialized views, and compatible partition leaves. Mutable
+predicates are rejected. The complete definition matrix is in
+[`compatibility.md`](compatibility.md).
+
 ## IVFFlat model
 
 A physical pgvector cost callback can read `lists` and relation pages from an
@@ -95,12 +117,19 @@ PostgreSQL column statistics:
 
 ```text
 indexable rows = relation rows
+               × predicate selectivity (or 1 for a full index)
                × (1 - NULL fraction - known cosine-zero fraction)
 ```
 
-The zero-vector estimate uses most-common-value statistics. If statistics are
-missing, or zero vectors are too rare to appear in the sample, the estimate is
-conservatively high.
+For an eligible partial candidate, predicate selectivity is applied before
+pgvector row exclusions. Eligibility and costing are separate: `predOK`
+decides whether a path may exist, while selective tuples and pages determine
+what an eligible path costs.
+
+For ordinary keys, most-common-value statistics provide both known
+normalization exclusions and the dominant indexed-value fraction. If
+statistics are missing, incomplete, or unavailable for an expression key, the
+estimate remains conservative.
 
 ### Pages
 
@@ -112,16 +141,27 @@ estimated pages = metapage
                 + tuple pages
 ```
 
-The calculation uses fixed dimensions, storage-type-specific component width,
-`lists`, PostgreSQL page overhead, index tuple overhead, and estimated indexable
-rows. The internal type description models four-byte `vector` and two-byte
-`halfvec` list centers and entry tuples independently. It mirrors alignment and
-integer item capacity per page, since an IVFFlat item cannot be split across
-pages. Because
-list assignments do not exist until k-means runs, it models list occupancy as
-equal-probability binomial assignment (with Poisson/normal approximations) and
-always reserves at least one entry page per list. Dataset-specific k-means
-skew, dead tuples, and later inserts can still produce page differences.
+The calculation uses fixed dimensions, storage-type-specific representation,
+`lists`, PostgreSQL page overhead, index tuple overhead, and estimated
+indexable rows. The storage policy independently models four-byte `vector`,
+two-byte `halfvec`, and packed fixed-bit list centers and entry tuples,
+including short-varlena headers and IVFFlat's opaque page header. It mirrors
+alignment and integer item capacity per page because an item cannot be split
+across pages.
+
+The exact k-means assignments do not exist before a physical build. Sparse
+lists therefore use a Poisson occupancy calculation; dense lists use a
+discrete-uniform integer-page phase plus one aggregate standard-deviation
+allowance. A dominant indexed most-common value is split out before the
+remaining rows are assigned. This one generic prior applies to all storage
+types—there are no dataset- or opclass-specific page margins. Dataset-specific
+k-means skew, unavailable expression statistics, dead tuples, and later inserts
+can still produce page differences.
+
+The list interfaces continue to show conservative registration-time definition
+pages. Predicate-selective tuples and pages are computed on the
+relation-specific synthetic candidate during costing and never rewrite the
+registered model.
 
 ### Cost
 
@@ -135,8 +175,12 @@ The cost callback follows pgvector 0.8.x:
 6. Apply pgvector's large-index/TOAST adjustment.
 
 `ivfflat.probes` is read from pgvector's GUC, so physical and hypothetical
-comparisons use the same setting. pgvector currently does not include
+comparisons use the same setting. If pgvector has not yet defined the GUC in
+the backend, costing uses pgvector's default of `1`; explicit values must be in
+the physical range `1` through `32,768`. pgvector currently does not include
 `ivfflat.iterative_scan` or `ivfflat.max_probes` in planner costing.
+Page I/O uses the index tablespace captured when the definition was registered,
+not the heap tablespace or a later `default_tablespace` value.
 
 The model predicts planner preference. It does not predict latency, recall,
 build time, or memory use.
@@ -156,6 +200,11 @@ Normal queries, prepared execution, nested planning, and `EXPLAIN ANALYZE` do
 not receive hypothetical candidates. The `hypothetical` flag on `IndexOptInfo`
 is metadata, not the safety barrier; withholding the index from executable
 planning is the barrier.
+
+Partition-parent mapping also fails closed under lock contention. A direct leaf
+plan conditionally acquires its registered parent rather than waiting in the
+opposite order from partition DDL; the candidate returns on a later plan after
+the parent lock is available.
 
 ## Session behavior
 

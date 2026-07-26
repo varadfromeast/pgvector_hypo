@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lesson 2 — How pgvector builds IVFFlat</title>
+<style>
+:root{--ink:#172033;--muted:#626b79;--paper:#fbfaf6;--card:#fff;--blue:#2459a6;--orange:#ce6d20;--line:#ddd7cb;--green:#1d7041;--red:#9a3030}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.62 ui-sans-serif,system-ui,sans-serif}
+main{max-width:850px;margin:auto;padding:52px 25px 90px}h1,h2{font-family:ui-serif,Georgia,serif}h1{font-size:41px;line-height:1.08;margin:0 0 12px}h2{font-size:26px;margin-top:42px}
+.eyebrow{color:var(--orange);font-weight:750;text-transform:uppercase;letter-spacing:.08em;font-size:12px}.lede{font-size:20px;color:var(--muted)}
+.stage{display:grid;grid-template-columns:48px 1fr;gap:14px;margin:18px 0}.num{width:42px;height:42px;border-radius:50%;background:var(--blue);color:white;display:grid;place-items:center;font-weight:800}.body{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:15px 18px}.body strong{font-size:18px}
+.code{font-family:ui-monospace,SFMono-Regular,monospace;background:#202a3b;color:#f5f7fb;padding:16px 18px;border-radius:8px;overflow:auto;white-space:pre-wrap}
+.callout{background:#edf4ff;border-left:5px solid var(--blue);padding:17px 20px;margin:25px 0}.warn{background:#fff2e5;border-left-color:var(--orange)}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;vertical-align:top;border-bottom:1px solid var(--line);padding:10px 8px}th{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+code{background:#efede6;padding:.1em .3em;border-radius:3px}button{display:block;width:100%;text-align:left;background:#fff;border:1px solid var(--line);border-radius:7px;padding:11px 13px;margin:8px 0;font:inherit;cursor:pointer}button:hover{border-color:var(--blue)}
+.feedback{font-weight:700;min-height:1.6em}.good{color:var(--green)}.bad{color:var(--red)}a{color:var(--blue)}
+@media(max-width:650px){main{padding:32px 18px}.stage{grid-template-columns:1fr}.num{margin:auto}h1{font-size:34px}}
+</style>
+</head>
+<body><main>
+<div class="eyebrow">Lesson 2 · build path · about 10 minutes</div>
+<h1>How IVFFlat learns and stores its map</h1>
+<p class="lede">The build has two different populations: a sample teaches the centers; the complete table supplies the indexed entries.</p>
+
+<div class="callout"><strong>Mission connection:</strong> this distinction is the heart of a good blog explanation. “The index clusters the table with k-means” is close, but imprecise: pgvector trains centers on a sample, then assigns every eligible row to those centers.</div>
+
+<h2>The five-stage build</h2>
+
+<div class="stage"><div class="num">1</div><div class="body"><strong>Validate the definition</strong><br>Read the fixed dimension and type policy. Reject variable-length dimensions, dimensions over the IVFFlat maximum, and one-dimensional opclasses that require spherical k-means.</div></div>
+
+<div class="stage"><div class="num">2</div><div class="body"><strong>Sample the heap</strong><br>Target <code>max(10,000, lists × 50)</code> table samples. NULLs are skipped. For normalization-based opclasses, unusable zero-norm values are skipped. IP/cosine training samples are normalized for spherical k-means.</div></div>
+
+<div class="stage"><div class="num">3</div><div class="body"><strong>Learn the centers</strong><br>k-means++ chooses spread-out starting centers. Elkan k-means repeatedly assigns each sample to its nearest center and recomputes centers, using triangle-inequality bounds to avoid distance calls. It stops when assignments no longer change or after 500 iterations.</div></div>
+
+<div class="stage"><div class="num">4</div><div class="body"><strong>Assign every eligible row</strong><br>Scan the complete table. For each row, calculate its distance to every learned center, select the nearest center, and place a sortable record containing <code>(list number, heap TID, value)</code> into PostgreSQL’s tuplesort.</div></div>
+
+<div class="stage"><div class="num">5</div><div class="body"><strong>Write the physical pages</strong><br>Write one metapage, list pages containing centers and page pointers, and linked entry pages containing index tuples grouped by list. Each list gets an initial entry page, even when it is empty.</div></div>
+
+<h2>The physical shape</h2>
+<div class="code">metapage
+  dimensions = 128
+  lists = 100
+
+list pages
+  list 0 → center + startPage + insertPage
+  list 1 → center + startPage + insertPage
+  ...
+
+entry-page chains
+  list 0 → [value, heap TID] → [value, heap TID] → ...
+  list 1 → [value, heap TID] → ...
+  ...</div>
+<p>The heap TID points back to the table row. The index stores the value needed to calculate distance plus that row reference.</p>
+
+<h2>Ordinary versus spherical k-means</h2>
+<table>
+<thead><tr><th>Family</th><th>Training geometry</th><th>Intuition</th></tr></thead>
+<tbody>
+<tr><td>L2</td><td>Ordinary k-means</td><td>Centers represent nearby locations in Euclidean space.</td></tr>
+<tr><td>Inner product</td><td>Spherical k-means</td><td>Training uses normalized directions and angular distance.</td></tr>
+<tr><td>Cosine</td><td>Spherical k-means</td><td>Direction matters; zero vectors cannot be normalized.</td></tr>
+<tr><td>Hamming</td><td>Type-specific binary centers</td><td>Components are bits and distance counts differing positions.</td></tr>
+</tbody>
+</table>
+<p>The opclass support procedures, rather than an index-name switch, tell pgvector which distance, normalization, k-means distance, and type behavior to use.</p>
+
+<h2>Why build time varies</h2>
+<div class="code">training ≈ samples × lists × dimensions × iterations
+assignment ≈ eligible table rows × lists × dimensions
+plus table scan + tuplesort + page/WAL writes</div>
+<p>This is a reasoning model, not a wall-clock prediction. Elkan pruning, duplicate/skewed data, CPU vectorization, parallel workers, memory, and storage can change actual time substantially.</p>
+
+<div class="callout warn"><strong>Data drift:</strong> inserts search all fixed centers and append to the nearest existing list. They do not update the centers. When later data no longer resembles the build sample, lists can become imbalanced and recall can deteriorate; rebuilding retrains the map.</div>
+
+<h2>Source-reading checkpoints</h2>
+<ul>
+<li><a href="../../pgvector/src/ivfbuild.c"><code>ivfbuild.c</code></a>: <code>ComputeCenters</code>, <code>AddTupleToSort</code>, <code>CreateMetaPage</code>, <code>CreateListPages</code>, and <code>InsertTuples</code>.</li>
+<li><a href="../../pgvector/src/ivfkmeans.c"><code>ivfkmeans.c</code></a>: <code>InitCenters</code>, <code>ElkanKmeans</code>, and <code>IvfflatKmeans</code>.</li>
+<li><a href="../../pgvector/src/ivfinsert.c"><code>ivfinsert.c</code></a>: <code>FindInsertPage</code> and <code>InsertTuple</code>.</li>
+<li><a href="../../pgvector/sql/vector.sql"><code>vector.sql</code></a>: IVFFlat operator classes and their numbered support procedures.</li>
+</ul>
+<p><strong>Primary external source:</strong> pgvector v0.8.5’s <a href="https://github.com/pgvector/pgvector/blob/v0.8.5/src/ivfbuild.c">build implementation</a> and <a href="https://github.com/pgvector/pgvector/blob/v0.8.5/src/ivfkmeans.c">k-means implementation</a>.</p>
+
+<h2>Retrieval check</h2>
+<p>An index has 1,000 lists over 20 million rows. Which population directly teaches the centers?</p>
+<button onclick="answer(false)">Every eligible row directly teaches every cluster center.</button>
+<button onclick="answer(true)">Fifty thousand sampled rows directly teach cluster centers.</button>
+<button onclick="answer(false)">Only newly inserted rows directly teach cluster centers.</button>
+<p id="feedback" class="feedback"></p>
+
+<p class="lede">Reply with the answer and explain what happens to the remaining rows. Ask me about any build stage that still feels magical.</p>
+</main>
+<script>
+function answer(ok){const e=document.getElementById('feedback');e.className='feedback '+(ok?'good':'bad');e.textContent=ok?'Correct. max(10,000, 1,000 × 50) gives 50,000 training samples; the full table is assigned afterward.':'Not quite. Separate the training sample from the later full-table assignment.'}
+</script>
+</body></html>

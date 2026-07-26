@@ -5,8 +5,10 @@
 #include "catalog/partition.h"
 #include "catalog/pg_class.h"
 #include "commands/defrem.h"
+#include "commands/tablecmds.h"
 #include "miscadmin.h"
 #include "nodes/parsenodes.h"
+#include "optimizer/optimizer.h"
 #include "parser/parser.h"
 #include "parser/parse_utilcmd.h"
 #include "tcop/tcopprot.h"
@@ -22,8 +24,10 @@ typedef struct RegistrationRequest
 {
 	Oid			relid;
 	const char *column_name;
+	Node	   *expression;
 	int32		lists;
-	const char *opclass_name;
+	List	   *opclass_name;
+	Node	   *predicate;
 } RegistrationRequest;
 
 typedef struct Registration
@@ -114,8 +118,9 @@ register_request(const RegistrationRequest *request)
 	PG_TRY();
 	{
 		model = ivfflat_model_create(
-			request->relid, request->column_name, request->lists,
-			request->opclass_name);
+			request->relid, request->column_name, request->expression,
+			request->lists,
+			request->opclass_name, request->predicate);
 		ivfflat_model_assign_identity(model, allocate_fake_oid());
 		result.indexoid = ivfflat_model_indexoid(model);
 		result.indexname = ivfflat_model_name(model);
@@ -177,8 +182,10 @@ parse_registration(const char *sql)
 	RegistrationRequest request = {
 		InvalidOid,
 		NULL,
+		NULL,
 		100,
-		"vector_l2_ops"
+		NIL,
+		NULL
 	};
 
 	if (list_length(parse_trees) != 1)
@@ -193,14 +200,31 @@ parse_registration(const char *sql)
 				 errmsg("only CREATE INDEX statements are supported")));
 
 	statement = (IndexStmt *) raw_statement->stmt;
-	request.relid =
-		RangeVarGetRelid(statement->relation, AccessShareLock, false);
+	if (!statement->relation->inh)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("ONLY is not supported")));
+	request.relid = RangeVarGetRelidExtended(
+		statement->relation, AccessShareLock, 0,
+		RangeVarCallbackOwnsRelation, NULL);
 	statement = transformIndexStmt(request.relid, statement, sql);
 
 	if (statement->unique || statement->primary || statement->isconstraint)
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("unique and constraint indexes are not supported")));
+	if (statement->tableSpace != NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("TABLESPACE is not supported")));
+	if (statement->concurrent)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("CONCURRENTLY is not supported")));
+	if (statement->if_not_exists)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("IF NOT EXISTS is not supported")));
 	if (statement->accessMethod == NULL ||
 		strcmp(statement->accessMethod, "ivfflat") != 0)
 		ereport(ERROR,
@@ -211,26 +235,51 @@ parse_registration(const char *sql)
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("only single-column indexes are supported")));
-	if (statement->whereClause != NULL)
+	request.predicate = statement->whereClause;
+	if (request.predicate != NULL &&
+		contain_mutable_functions_after_planning(
+			(Expr *) request.predicate))
 		ereport(ERROR,
-				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("partial indexes are not supported")));
+				(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
+				 errmsg("functions in index predicate must be marked IMMUTABLE")));
 
 	element = linitial_node(IndexElem, statement->indexParams);
-	if (element->name == NULL || element->expr != NULL)
-		ereport(ERROR,
-				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("expression indexes are not supported")));
+	if ((element->name == NULL) == (element->expr == NULL))
+		elog(ERROR, "transformed index key has invalid shape");
 	if (element->collation != NIL ||
 		element->ordering != SORTBY_DEFAULT ||
 		element->nulls_ordering != SORTBY_NULLS_DEFAULT)
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("collation and ordering options are not supported")));
+	if (element->opclassopts != NIL)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("operator class options are not supported")));
 
 	request.column_name = element->name;
-	if (element->opclass != NIL)
-		request.opclass_name = NameListToString(element->opclass);
+	request.expression = element->expr;
+	if (request.expression != NULL)
+	{
+		Node	   *normalized = request.expression;
+
+		while (IsA(normalized, CollateExpr))
+			normalized = (Node *) ((CollateExpr *) normalized)->arg;
+		if (IsA(normalized, Var))
+		{
+			Var		   *var = (Var *) normalized;
+
+			if (var->varno == 1 &&
+				var->varlevelsup == 0 &&
+				var->varattno > 0)
+			{
+				request.column_name = get_attname(
+					request.relid, var->varattno, false);
+				request.expression = NULL;
+			}
+		}
+	}
+	request.opclass_name = element->opclass;
 	request.lists = get_ivfflat_lists(statement->options);
 	return request;
 }
@@ -283,7 +332,8 @@ registration_costestimate(PlannerInfo *root, IndexPath *path,
 }
 
 bool
-registration_add_relation_indexes(Relation relation, RelOptInfo *rel, Oid relid)
+registration_add_relation_indexes(Relation relation, PlannerInfo *root,
+								  RelOptInfo *rel, Oid relid)
 {
 	List	   *ancestors = NIL;
 	ListCell   *cell;
@@ -296,19 +346,13 @@ registration_add_relation_indexes(Relation relation, RelOptInfo *rel, Oid relid)
 	{
 		Registration *registration = lfirst(cell);
 		IvfflatModel *model = registration->model;
-		AttrNumber	attnum;
-		int			dimensions;
-
-		if (!ivfflat_model_matches_relation(model, relid, ancestors))
-			continue;
-		if (!ivfflat_model_can_model_relation(
-				model, relation, relid, &attnum, &dimensions))
-			continue;
 
 		{
-			IndexOptInfo *index = ivfflat_model_make_index(
-				relation, rel, model, attnum, dimensions);
+			IndexOptInfo *index = ivfflat_model_derive_index(
+				root, relation, rel, model, relid, ancestors);
 
+			if (index == NULL)
+				continue;
 			index->amcostestimate = registration_costestimate;
 			rel->indexlist = lappend(rel->indexlist, index);
 			added = true;

@@ -5,13 +5,17 @@ import unittest
 from planner_evidence import (
     compare_plans,
     configure_planner,
+    costs_fuzzily_equal,
     error_distribution,
     halfvec_boundary_matrix_covered,
     observe_plan,
     opclass_coverage,
+    planner_query_cast,
     probe_boundary_values,
+    select_median_page_sample,
     summarize_evidence,
     uses_toast_startup_adjustment,
+    validate_physical_page_sample_count,
 )
 
 
@@ -72,13 +76,85 @@ class PlanEvidenceTests(unittest.TestCase):
         self.assertEqual(distribution.p95, 0.50)
         self.assertEqual(distribution.maximum, 0.50)
 
-    def test_opclass_coverage_requires_all_vector_distance_families(self) -> None:
-        coverage = opclass_coverage({"vector_l2_ops", "vector_cosine_ops"})
+    def test_opclass_coverage_reports_each_supported_family(self) -> None:
+        coverage = opclass_coverage(
+            {
+                "halfvec_cosine_ops",
+                "vector_l2_ops",
+                "vector_cosine_ops",
+            }
+        )
 
         self.assertTrue(coverage["coverage_vector_l2_ops"])
         self.assertTrue(coverage["coverage_vector_cosine_ops"])
+        self.assertTrue(coverage["coverage_halfvec_cosine_ops"])
         self.assertFalse(coverage["coverage_vector_ip_ops"])
         self.assertFalse(coverage["coverage_halfvec_l2_ops"])
+        self.assertFalse(coverage["coverage_halfvec_ip_ops"])
+        self.assertFalse(coverage["coverage_bit_hamming_ops"])
+
+    def test_opclass_coverage_accepts_all_seven_official_families(self) -> None:
+        coverage = opclass_coverage(
+            {
+                "vector_l2_ops",
+                "vector_ip_ops",
+                "vector_cosine_ops",
+                "halfvec_l2_ops",
+                "halfvec_ip_ops",
+                "halfvec_cosine_ops",
+                "bit_hamming_ops",
+            }
+        )
+
+        self.assertEqual(len(coverage), 7)
+        self.assertTrue(all(coverage.values()))
+
+    def test_planner_query_cast_preserves_fixed_bit_width(self) -> None:
+        self.assertEqual(planner_query_cast("vector", "[1,2]"), "vector")
+        self.assertEqual(planner_query_cast("halfvec", "[1,2]"), "halfvec")
+        self.assertEqual(planner_query_cast("bit", "101001"), "bit(6)")
+
+        with self.assertRaisesRegex(ValueError, "binary string"):
+            planner_query_cast("bit", "10x1")
+        with self.assertRaisesRegex(ValueError, "storage type"):
+            planner_query_cast("sparsevec", "{1:1}")
+
+    def test_selects_the_actual_median_page_sample(self) -> None:
+        high = {"pages": 650, "plan": "high"}
+        low = {"pages": 620, "plan": "low"}
+        median = {"pages": 640, "plan": "median"}
+
+        selected = select_median_page_sample(
+            (high, low, median),
+            page_count=lambda sample: sample["pages"],
+        )
+
+        self.assertIs(selected, median)
+        self.assertEqual(selected["plan"], "median")
+
+    def test_median_page_sample_preserves_one_build_behavior(self) -> None:
+        only = {"pages": 42, "plan": "only"}
+
+        selected = select_median_page_sample(
+            (only,),
+            page_count=lambda sample: sample["pages"],
+        )
+
+        self.assertIs(selected, only)
+
+    def test_physical_page_sample_count_must_be_positive_and_odd(self) -> None:
+        for valid in (1, 3, 5):
+            validate_physical_page_sample_count(valid)
+
+        for invalid in (0, 2, 4):
+            with self.subTest(invalid=invalid):
+                with self.assertRaisesRegex(ValueError, "positive odd"):
+                    validate_physical_page_sample_count(invalid)
+
+        with self.assertRaisesRegex(ValueError, "positive odd"):
+            select_median_page_sample((), page_count=lambda sample: sample)
+        with self.assertRaisesRegex(ValueError, "positive odd"):
+            select_median_page_sample((1, 2), page_count=lambda sample: sample)
 
     def test_evidence_gate_rejects_missing_empirical_observations(self) -> None:
         summary = summarize_evidence(
@@ -87,6 +163,19 @@ class PlanEvidenceTests(unittest.TestCase):
             page_errors=[],
             startup_errors=[],
             total_errors=[],
+            safety_results={"ordinary_execution": True},
+            toast_adjustments=[False, True],
+        )
+
+        self.assertFalse(summary.passed)
+
+    def test_evidence_gate_rejects_partially_missing_observations(self) -> None:
+        summary = summarize_evidence(
+            plan_cases=1,
+            plan_mismatches=0,
+            page_errors=[0.01],
+            startup_errors=[],
+            total_errors=[0.01],
             safety_results={"ordinary_execution": True},
             toast_adjustments=[False, True],
         )
@@ -199,8 +288,101 @@ class PlanEvidenceTests(unittest.TestCase):
         )
 
         self.assertTrue(comparison.agrees)
+        self.assertTrue(comparison.scan_shape_agrees)
+        self.assertTrue(comparison.index_identity_agrees)
+        self.assertEqual(
+            comparison.expected.index_identities,
+            ("<modeled-ivfflat>",),
+        )
         self.assertEqual(comparison.expected.startup_cost, 1.0)
         self.assertEqual(comparison.actual.total_cost, 2.2)
+
+    def test_choice_agreement_does_not_hide_scan_shape_difference(self) -> None:
+        physical = {
+            "Node Type": "Limit",
+            "Plans": [{"Node Type": "Seq Scan"}],
+        }
+        hypothetical = {
+            "Node Type": "Limit",
+            "Plans": [
+                {
+                    "Node Type": "Bitmap Heap Scan",
+                    "Plans": [
+                        {
+                            "Node Type": "Bitmap Index Scan",
+                            "Index Name": "items_category_idx",
+                        }
+                    ],
+                }
+            ],
+        }
+
+        comparison = compare_plans(
+            physical,
+            hypothetical,
+            index_markers=("physical_ivfflat", "pgvector_hypo"),
+        )
+
+        self.assertTrue(comparison.agrees)
+        self.assertFalse(comparison.scan_shape_agrees)
+        self.assertFalse(comparison.index_identity_agrees)
+
+    def test_choice_agreement_does_not_hide_selected_index_identity(self) -> None:
+        physical = {
+            "Node Type": "Index Scan",
+            "Index Name": "items_tenant_idx",
+        }
+        hypothetical = {
+            "Node Type": "Index Scan",
+            "Index Name": "items_category_idx",
+        }
+
+        comparison = compare_plans(
+            physical,
+            hypothetical,
+            index_markers=("physical_ivfflat", "pgvector_hypo"),
+        )
+
+        self.assertTrue(comparison.agrees)
+        self.assertTrue(comparison.scan_shape_agrees)
+        self.assertFalse(comparison.index_identity_agrees)
+        self.assertEqual(
+            comparison.expected.index_identities,
+            ("items_tenant_idx",),
+        )
+
+    def test_marks_fuzzy_pathkey_shape_tie_separately(self) -> None:
+        physical = {
+            "Node Type": "Limit",
+            "Total Cost": 100,
+            "Plans": [
+                {
+                    "Node Type": "Index Scan",
+                    "Index Name": "items_physical_ivfflat",
+                }
+            ],
+        }
+        hypothetical = {
+            "Node Type": "Limit",
+            "Total Cost": 100.5,
+            "Plans": [
+                {
+                    "Node Type": "Sort",
+                    "Plans": [{"Node Type": "Seq Scan"}],
+                }
+            ],
+        }
+
+        comparison = compare_plans(
+            physical,
+            hypothetical,
+            index_markers=("physical_ivfflat", "pgvector_hypo"),
+        )
+
+        self.assertFalse(comparison.agrees)
+        self.assertTrue(comparison.pathkey_tie)
+        self.assertTrue(costs_fuzzily_equal(100, 100.999))
+        self.assertFalse(costs_fuzzily_equal(100, 101.1))
 
     def test_configures_settings_through_one_parameterized_interface(self) -> None:
         calls: list[tuple[str, tuple[str, str]]] = []

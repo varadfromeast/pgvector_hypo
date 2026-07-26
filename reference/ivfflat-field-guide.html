@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>pgvector IVFFlat Field Guide</title>
+<style>
+  :root{--ink:#172033;--muted:#5b6474;--paper:#fffdf8;--line:#d9d2c3;--blue:#2557a7;--wash:#eef4ff}
+  *{box-sizing:border-box} body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 ui-sans-serif,system-ui,-apple-system,sans-serif}
+  main{max-width:920px;margin:0 auto;padding:48px 28px 72px} h1{font:700 38px/1.1 ui-serif,Georgia,serif;margin:0 0 8px}
+  h2{font:700 23px/1.2 ui-serif,Georgia,serif;margin:34px 0 12px;border-bottom:1px solid var(--line);padding-bottom:7px}
+  p{max-width:72ch}.lede{color:var(--muted);font-size:18px}.flow{background:var(--wash);border-left:4px solid var(--blue);padding:16px 20px;font-weight:650}
+  table{width:100%;border-collapse:collapse;font-size:14px} th,td{text-align:left;vertical-align:top;border-bottom:1px solid var(--line);padding:9px 8px}
+  th{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.06em} code{background:#f0ede5;padding:.1em .3em;border-radius:3px}
+  .note{color:var(--muted);font-size:14px}.two{display:grid;grid-template-columns:1fr 1fr;gap:22px}
+  @media(max-width:700px){.two{grid-template-columns:1fr}main{padding:30px 18px}}
+  @media print{main{padding:0}.note{color:#333}}
+</style>
+</head>
+<body><main>
+<h1>pgvector IVFFlat field guide</h1>
+<p class="lede">The compressed reference for types, distances, build/search flow, PostgreSQL matching, and the 17-issue map.</p>
+
+<h2>The algorithm in one line</h2>
+<div class="flow">Train centers → assign rows to lists → find nearest centers → scan selected lists → rank their entries → return the best candidates.</div>
+<p class="note">Training samples <code>max(10,000, lists × 50)</code> rows. k-means++ seeds centers; Elkan k-means refines them. The complete eligible table is assigned afterward, and later inserts do not retrain centers.</p>
+
+<div class="two">
+<section><h2>Build-time nouns</h2>
+<p><strong>Center / centroid:</strong> a representative point learned by k-means.</p>
+<p><strong>List:</strong> a bucket identified by a center and containing entries assigned to it.</p>
+<p><strong>Entry:</strong> an indexed value plus a heap reference.</p>
+</section>
+<section><h2>Query-time knobs</h2>
+<p><strong><code>lists</code>:</strong> number of buckets fixed when the index is built.</p>
+<p><strong><code>ivfflat.probes</code>:</strong> number of nearby buckets visited by the initial scan.</p>
+<p><strong>Tradeoff:</strong> more probes usually means more work and better recall.</p>
+</section>
+</div>
+
+<h2>Supported IVFFlat families in this project</h2>
+<table>
+<thead><tr><th>Stored/result type</th><th>Meaning</th><th>Opclass</th><th>ORDER BY</th><th>Dimensions</th></tr></thead>
+<tbody>
+<tr><td><code>vector(n)</code></td><td>32-bit float components</td><td><code>vector_l2_ops</code></td><td><code>&lt;-&gt;</code> L2</td><td>1–2,000</td></tr>
+<tr><td><code>vector(n)</code></td><td>32-bit float components</td><td><code>vector_ip_ops</code></td><td><code>&lt;#&gt;</code> negative IP</td><td>2–2,000</td></tr>
+<tr><td><code>vector(n)</code></td><td>32-bit float components</td><td><code>vector_cosine_ops</code></td><td><code>&lt;=&gt;</code> cosine</td><td>2–2,000</td></tr>
+<tr><td><code>halfvec(n)</code></td><td>16-bit float components</td><td><code>halfvec_l2_ops</code></td><td><code>&lt;-&gt;</code> L2</td><td>1–4,000</td></tr>
+<tr><td><code>halfvec(n)</code></td><td>16-bit float components</td><td><code>halfvec_ip_ops</code></td><td><code>&lt;#&gt;</code> negative IP</td><td>2–4,000</td></tr>
+<tr><td><code>halfvec(n)</code></td><td>16-bit float components</td><td><code>halfvec_cosine_ops</code></td><td><code>&lt;=&gt;</code> cosine</td><td>2–4,000</td></tr>
+<tr><td><code>bit(n)</code></td><td>packed binary signature</td><td><code>bit_hamming_ops</code></td><td><code>&lt;~&gt;</code> Hamming</td><td>1–64,000</td></tr>
+</tbody>
+</table>
+<p class="note">IP uses a negative value because PostgreSQL index scans naturally order ascending. Cosine and IP use normalized/spherical clustering in the covered opclasses, hence the minimum of two dimensions. NULLs are absent; cosine additionally excludes zero-norm vectors. An all-zero bit string is valid.</p>
+
+<h2>Four separate questions</h2>
+<table>
+<thead><tr><th>Question</th><th>Decided by</th></tr></thead>
+<tbody>
+<tr><td>Is the index definition valid?</td><td>Type, fixed typmod, official opclass, dimensional limits, immutable key/predicate.</td></tr>
+<tr><td>Can this query structurally use it?</td><td>Operator-family match, expression-tree match, and partial-predicate implication.</td></tr>
+<tr><td>Will PostgreSQL choose it?</td><td>Normal path competition using estimated pages, tuples, startup cost, total cost, lists, and probes.</td></tr>
+<tr><td>Will approximate search return the desired neighbors?</td><td>Data distribution, training, lists, probes, filters, iterative scanning, and reranking—not planner cost alone.</td></tr>
+</tbody>
+</table>
+
+<h2>Issues as a concept map</h2>
+<table>
+<tbody>
+<tr><th>#1</th><td>Planner objects, page/cost model, lists/probes, physical-vs-hypothetical evidence.</td></tr>
+<tr><th>#2–5</th><td><code>halfvec</code> layout; IP and spherical k-means; cosine zero norms; fixed-bit Hamming.</td></tr>
+<tr><th>#6–12</th><td>Valid definitions; partial predicates; partitions; expression trees; casts; binary quantization; combined eligibility gates.</td></tr>
+<tr><th>#13</th><td>Catalog lifecycle, session ownership, and the plain-EXPLAIN-only execution barrier.</td></tr>
+<tr><th>#14–17</th><td>Compatibility publication, cleanup, diagnostics, reproducible CI and public-data evidence.</td></tr>
+</tbody>
+</table>
+
+<h2>Do not conflate</h2>
+<p><strong>IVFFlat is approximate candidate generation.</strong> A full-probe scan visits every list, but the planner may prefer another plan. <strong>Binary quantization changes the representation and ranking.</strong> Hamming similarity is not dense L2/IP/cosine similarity, so dense reranking may still be required. <strong><code>pgvector_hypo</code> predicts planner choice.</strong> It does not build centers, measure recall, execute the fake index, or predict latency.</p>
+
+<p class="note">Primary references: pgvector v0.8.5 <a href="https://github.com/pgvector/pgvector/blob/v0.8.5/README.md#ivfflat">README</a>, <a href="https://github.com/pgvector/pgvector/blob/v0.8.5/src/ivfbuild.c">build</a>, <a href="https://github.com/pgvector/pgvector/blob/v0.8.5/src/ivfscan.c">scan</a>, and <a href="https://github.com/pgvector/pgvector/blob/v0.8.5/src/ivfflat.c">costing</a>.</p>
+</main></body></html>

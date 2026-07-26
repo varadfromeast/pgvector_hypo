@@ -3,20 +3,27 @@
 from __future__ import annotations
 
 import math
+import re
 import statistics
 from dataclasses import dataclass
-from typing import Any, Iterable, Mapping, Protocol
+from typing import Any, Callable, Iterable, Mapping, Protocol, TypeVar
 
 
 class SettingCursor(Protocol):
     def execute(self, query: str, params: tuple[str, str]) -> Any: ...
 
 
+Sample = TypeVar("Sample")
+
+
 @dataclass(frozen=True)
 class PlanEvidence:
     uses_index: bool
     scan_node: str
+    scan_shape: tuple[str, ...]
     index_names: tuple[str, ...]
+    index_identities: tuple[str, ...]
+    has_explicit_sort: bool
     startup_cost: float | None
     total_cost: float | None
 
@@ -49,13 +56,99 @@ class PlanComparison:
 
     @property
     def agrees(self) -> bool:
+        """Whether both phases made the same modeled-index choice."""
         return self.expected.uses_index == self.actual.uses_index
+
+    @property
+    def scan_shape_agrees(self) -> bool:
+        """Whether both selected plans contain the same ordered scan-node shape."""
+        return self.expected.scan_shape == self.actual.scan_shape
+
+    @property
+    def index_identity_agrees(self) -> bool:
+        """Whether both plans selected the same normalized index identities."""
+        return self.expected.index_identities == self.actual.index_identities
+
+    @property
+    def pathkey_tie(self) -> bool:
+        """Flag a fuzzy-cost shape difference involving an explicit sort."""
+        return bool(
+            not self.scan_shape_agrees
+            and self.expected.has_explicit_sort
+            != self.actual.has_explicit_sort
+            and costs_fuzzily_equal(
+                self.expected.total_cost,
+                self.actual.total_cost,
+            )
+        )
 
 
 def walk_plan(plan: dict[str, Any]) -> Iterable[dict[str, Any]]:
     yield plan
     for child in plan.get("Plans", []):
         yield from walk_plan(child)
+
+
+def normalize_index_identity(
+    name: str, *, index_markers: tuple[str, ...]
+) -> str:
+    """Normalize phase-specific names while retaining unrelated identities."""
+    if any(marker in name for marker in index_markers):
+        return "<modeled-ivfflat>"
+    return re.sub(r"^<\d+>", "", name)
+
+
+def costs_fuzzily_equal(
+    left: float | None,
+    right: float | None,
+    *,
+    factor: float = 1.01,
+) -> bool:
+    """Use PostgreSQL's standard one-percent path-cost fuzziness."""
+    if factor < 1:
+        raise ValueError("fuzzy cost factor must be at least 1")
+    if left is None or right is None:
+        return False
+    if not math.isfinite(left) or not math.isfinite(right):
+        return left == right
+    if left == right:
+        return True
+    scale = max(abs(left), abs(right))
+    if scale == 0:
+        return True
+    return abs(left - right) <= scale * (factor - 1)
+
+
+def planner_query_cast(storage_type: str, query_literal: str) -> str:
+    """Preserve fixed-bit query width instead of PostgreSQL's bit(1) default."""
+    if storage_type in ("vector", "halfvec"):
+        return storage_type
+    if storage_type == "bit":
+        if not query_literal or set(query_literal) - {"0", "1"}:
+            raise ValueError("bit query literal must be a non-empty binary string")
+        return f"bit({len(query_literal)})"
+    raise ValueError(f"unsupported planner query storage type: {storage_type}")
+
+
+def validate_physical_page_sample_count(sample_count: int) -> None:
+    """Require an unambiguous median while retaining the one-build default."""
+    if sample_count < 1 or sample_count % 2 == 0:
+        raise ValueError("physical_page_samples must be a positive odd integer")
+
+
+def select_median_page_sample(
+    samples: Iterable[Sample],
+    *,
+    page_count: Callable[[Sample], int],
+) -> Sample:
+    """Select one actual sample at the median page count."""
+    retained = tuple(samples)
+    validate_physical_page_sample_count(len(retained))
+    ranked = sorted(
+        enumerate(retained),
+        key=lambda item: (page_count(item[1]), item[0]),
+    )
+    return ranked[len(ranked) // 2][1]
 
 
 def observe_plan(
@@ -74,6 +167,10 @@ def observe_plan(
         for node in scans
         if node.get("Index Name") is not None
     )
+    index_identities = tuple(
+        normalize_index_identity(name, index_markers=index_markers)
+        for name in index_names
+    )
     matching_scans = [
         node
         for node in scans
@@ -91,7 +188,13 @@ def observe_plan(
     return PlanEvidence(
         uses_index=bool(matching_names),
         scan_node=str(scan_node),
+        scan_shape=tuple(str(node.get("Node Type", "unknown")) for node in scans),
         index_names=index_names,
+        index_identities=index_identities,
+        has_explicit_sort=any(
+            "Sort" in str(node.get("Node Type", ""))
+            for node in walk_plan(plan)
+        ),
         startup_cost=float(startup_cost) if startup_cost is not None else None,
         total_cost=float(total_cost) if total_cost is not None else None,
     )
@@ -124,6 +227,9 @@ def error_distribution(values: Iterable[float]) -> ErrorDistribution:
 def opclass_coverage(selected_opclasses: Iterable[str]) -> dict[str, bool]:
     selected = set(selected_opclasses)
     required = (
+        "bit_hamming_ops",
+        "halfvec_cosine_ops",
+        "halfvec_ip_ops",
         "halfvec_l2_ops",
         "vector_cosine_ops",
         "vector_ip_ops",

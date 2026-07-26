@@ -31,7 +31,7 @@ RETURNS TABLE(
     attnum int2,
     lists integer,
     dimensions integer,
-    pages integer,
+    pages bigint,
     name text
 )
 AS 'MODULE_PATHNAME', 'pgvector_hypo_list'

@@ -33,6 +33,7 @@ bool		registration_drop(Oid indexoid);
 void		registration_reset(void);
 void		registration_visit(RegistrationVisitor visitor, void *context);
 bool		registration_add_relation_indexes(Relation relation,
+										 PlannerInfo *root,
 										 RelOptInfo *rel,
 										 Oid relid);
 

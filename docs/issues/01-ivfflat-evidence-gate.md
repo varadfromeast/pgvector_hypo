@@ -166,11 +166,13 @@ page, because physical tuples cannot be split across pages. It also reserves at
 least one entry page per list.
 
 The exact k-means list assignments do not exist during hypothetical planning.
-The model therefore treats list occupancy as equal-probability binomial
-assignment, using Poisson and normal approximations to estimate page-boundary
-waste around the average list size. This is a distribution model rather than a
-fixed fill-factor fudge. Differences can still arise from dataset-specific
-k-means skew, statistics, dead tuples, and later inserts.
+The current model splits a known dominant indexed MCV, uses a Poisson
+calculation for sparse list occupancy, and treats dense-list position against
+an integer page boundary as discrete uniform with one aggregate standard
+deviation of build headroom. This is one storage-agnostic prior rather than a
+dataset- or opclass-specific fill-factor fudge. Differences can still arise
+from k-means skew that column statistics cannot represent, unavailable
+expression statistics, dead tuples, and later inserts.
 
 Page error matters because pages feed `genericcostestimate()`. A page error can
 therefore propagate into startup and total costs and, near a decision boundary,
@@ -274,9 +276,12 @@ The first run correctly failed with 23 planner-choice mismatches. A minimized
 reproduction showed that aggregate-byte page sizing underestimated a physical
 SIFT index (6,553 hypothetical pages versus roughly 6,680 physical pages).
 Mirroring integer item capacity removed that mismatch but left six cases caused
-by treating every list as exactly average-sized. Modeling unknown list
-occupancy as equal-probability binomial assignment removed the remaining
-boundary mismatches without adding a fixed empirical margin.
+by treating every list as exactly average-sized. The original
+equal-probability occupancy correction removed those boundary mismatches
+without adding a fixed empirical margin. Later seven-opclass work refined that
+historical approximation into the current sparse-Poisson/dense-page-phase
+model; current release evidence is published in
+[`docs/compatibility.md`](../compatibility.md).
 
 The complete matrix was then rerun:
 

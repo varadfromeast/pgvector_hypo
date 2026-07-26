@@ -51,7 +51,13 @@ jobs:
           sudo --preserve-env=PG_CONFIG make install
 
       - name: Run regression tests
+        env:
+          # pgvector 0.8.0 needs 77 MB for the tiny-capacity IVFFlat leg.
+          PGOPTIONS: -c maintenance_work_mem=128MB
         run: make installcheck
+
+      - name: Run pure evidence contracts
+        run: make pycheck
 
       - name: Run application contract
         run: |
@@ -64,6 +70,28 @@ jobs:
           make appcheck \
             APP_DSN=postgresql:///pgvector_hypo_appcheck \
             APP_PYTHON=/tmp/pgvector-hypo-appcheck/bin/python
+
+      - name: Run generated differential evidence
+        run: |
+          createdb pgvector_hypo_evidence_smoke
+          python3 -m venv /tmp/pgvector-hypo-evidence
+          /tmp/pgvector-hypo-evidence/bin/pip install \
+            -r test/real_world/requirements.txt
+          make evidenceintegration \
+            EVIDENCE_DSN=postgresql:///pgvector_hypo_evidence_smoke \
+            EVIDENCE_PYTHON=/tmp/pgvector-hypo-evidence/bin/python
+          make evidencesmoke \
+            EVIDENCE_DSN=postgresql:///pgvector_hypo_evidence_smoke \
+            EVIDENCE_PYTHON=/tmp/pgvector-hypo-evidence/bin/python \
+            EVIDENCE_SMOKE_OUTPUT_DIR=artifacts/evidence-smoke
+
+      - name: Upload generated evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: evidence-pg16-pgvector-${{ matrix.pgvector }}
+          path: artifacts/evidence-smoke/
+          if-no-files-found: warn
 
       - name: Show regression differences
         if: failure()

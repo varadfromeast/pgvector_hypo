@@ -14,15 +14,15 @@ flowchart LR
     Entry["pgvector_hypo.c<br/>PostgreSQL adapter"]
     Safety["planning_safety.c<br/>candidate admission"]
     Registry["registration.c<br/>session registry + definition parser"]
-    Model["ivfflat_model.c<br/>relation-specific IVFFlat model"]
-    Type["ivfflat_type.c<br/>storage-type policy"]
+    Model["ivfflat_model.c<br/>registered definition +<br/>candidate derivation"]
+    Type["ivfflat_type.c<br/>catalog-backed storage policy"]
 
     SQL -->|binds SQL functions| Entry
     PG -->|utility, planner, relation-info,<br/>and EXPLAIN-name hooks| Entry
     Entry -->|enter, leave, admit| Safety
     Entry -->|create, drop, reset, list,<br/>name, inject candidates| Registry
-    Registry -->|create, validate, derive,<br/>cost, inspect| Model
-    Model -->|resolve type, validate typmod,<br/>size physical items| Type
+    Registry -->|create, derive,<br/>cost, inspect| Model
+    Model -->|resolve official identity,<br/>validate, estimate rows,<br/>size physical items| Type
 
     Registry -. "PostgreSQL cost callback:<br/>lookup fake OID, then delegate" .-> Model
 
@@ -64,12 +64,12 @@ sequenceDiagram
     User->>SQL: CREATE INDEX text
     SQL->>Reg: registration_from_sql(sql)
     Reg->>Parser: parse and transform IndexStmt
-    Parser-->>Reg: relation, column, opclass, options
+    Parser-->>Reg: relation, key tree, predicate,<br/>opclass name list, options
     Reg->>Reg: create per-attempt child memory context
     Reg->>Model: ivfflat_model_create(...)
-    Model->>Type: resolve column type + opclass input type
-    Type-->>Model: vector or halfvec policy
-    Model->>Type: validate fixed dimensions + compute item layout
+    Model->>Type: resolve key result type + IVFFlat + opclass
+    Type-->>Model: captured official catalog policy
+    Model->>Type: validate fixed dimensions,<br/>estimate indexable rows, size items
     Model-->>Reg: registration-time model + page estimate
     Reg->>Reg: allocate checked fake OID
     Reg->>Model: ivfflat_model_assign_identity(model, oid)
@@ -107,17 +107,20 @@ sequenceDiagram
     PG->>Hook: get_relation_info hook
     Hook->>Safe: admits_candidate(enabled)?
     Safe-->>Hook: true only for top-level plain EXPLAIN
-    Hook->>Reg: registration_add_relation_indexes(relation, rel, oid)
+    Hook->>Hook: temporarily publish in-progress RelOptInfo
+    Hook->>Reg: registration_add_relation_indexes(relation, root, rel, oid)
     Reg->>Reg: derive partition ancestry once for this relation
 
     loop each matching registration in stable order
-        Reg->>Model: matches_relation(ancestry) + can_model_relation
-        Model->>Type: validate leaf type and typmod
-        Reg->>Model: ivfflat_model_make_index(...)
-        Model-->>Reg: synthetic IndexOptInfo
+        Reg->>Model: ivfflat_model_derive_index(...)
+        Model->>Type: revalidate captured catalog identity
+        Model->>Model: map key + predicate to leaf,<br/>prepare trees, estimate predicate
+        Model->>Type: validate result typmod +<br/>estimate indexable rows
+        Model-->>Reg: synthetic IndexOptInfo or NULL
         Reg->>Reg: attach registration_costestimate callback
         Reg->>PG: append candidate to RelOptInfo.indexlist
     end
+    Hook->>Hook: restore planner relation array
 
     PG->>Reg: cost callback(IndexPath)
     Reg->>Reg: lookup model by fake index OID
@@ -189,12 +192,20 @@ It intentionally does not know `IvfflatModel` internals.
 |---|---|---|
 | `pgvector_hypo_process_utility()` | `ProcessUtility_hook` | Detects eligible plain `EXPLAIN` context and restores state with `PG_FINALLY`. |
 | `pgvector_hypo_planner()` | `planner_hook` | Tracks planner nesting depth and restores it even when planning errors. |
-| `pgvector_hypo_get_relation_info()` | `get_relation_info_hook` | Requests synthetic indexes only when candidate admission succeeds. |
+| `pgvector_hypo_get_relation_info()` | `get_relation_info_hook` | Requests synthetic indexes only when candidate admission succeeds and lends the in-progress `RelOptInfo` to candidate selectivity estimation. |
 | `pgvector_hypo_get_index_name()` | `explain_get_index_name_hook` | Maps an admitted fake OID to its readable hypothetical name. |
 
 The EXPLAIN-name adapter checks `planning_safety_admits_name()` before requesting
 a registry lookup. Ineligible contexts therefore preserve previous-hook fallback
 without touching Registration.
+
+PostgreSQL calls `get_relation_info_hook` before `build_simple_rel()` places the
+current `RelOptInfo` in `PlannerInfo.simple_rel_array`. Predicate selectivity
+functions expect that lookup to work. The adapter therefore places the supplied
+relation in its own empty slot only around Registration's derivation call and
+restores the prior value with `PG_FINALLY` before chaining the previous hook.
+This narrow temporal adapter keeps PostgreSQL's planner timing out of the model
+interface and cannot leak state across an error.
 
 `return_registration_result()` and `put_registration_info()` are local
 presentation helpers. They are not interfaces consumed by other source files.
@@ -231,7 +242,9 @@ Registration is the owner of session-local hypothetical definitions. It hides:
 
 - the backend parent context, per-registration child contexts, and ordered list;
 - SQL parsing and transformed `IndexStmt` validation;
-- `lists` option parsing;
+- physical `CREATE INDEX` ownership parity before model/statistics access;
+- ordinary-column or immutable-expression key extraction, predicate extraction,
+  and `lists` option parsing;
 - fake-OID allocation and catalog collision checks;
 - model lifecycle;
 - relation candidate injection;
@@ -248,26 +261,30 @@ by the SQL adapter.
 
 A read-only presentation snapshot used by `pgvector_hypo_list()`. Its pointer is
 valid only during the visitor callback. Callers do not receive the mutable model
-or registry list.
+or registry list. The snapshot retains PostgreSQL's `BlockNumber` internally;
+the SQL adapter widens it to `int64` and exposes `pages` as `bigint`, so every
+valid relation block count remains lossless.
 
 ### Interface
 
 | Interface | Caller | Current use |
 |---|---|---|
 | `registration_initialize()` | `_PG_init()` and registration path | Creates the session parent context lazily. |
-| `registration_from_sql(sql)` | SQL create adapter | Parses one supported `CREATE INDEX`, builds a model in an atomic child context, allocates identity, and commits ordered metadata. |
+| `registration_from_sql(sql)` | SQL create adapter | Parses one supported `CREATE INDEX`, requires relation ownership through PostgreSQL's DDL callback, builds a model in an atomic child context, allocates identity, and commits ordered metadata. |
 | `registration_name(indexoid)` | EXPLAIN-name adapter | Returns the registered display name for a fake OID, or `NULL`. |
 | `registration_drop(indexoid)` | SQL drop adapter | Unlinks one registration and deletes its child context; returns whether it existed. |
 | `registration_reset()` | SQL reset adapter and evidence workflows | Clears the parent context, ordered list, and fake-OID cursor. |
 | `registration_visit(visitor, context)` | SQL list adapter | Presents each registration without exposing registry representation. |
-| `registration_add_relation_indexes(relation, rel, relid)` | Relation-info hook | Derives and appends matching synthetic planner candidates. |
+| `registration_add_relation_indexes(relation, root, rel, relid)` | Relation-info hook | Derives and appends matching synthetic planner candidates. |
 
 ### Important internal flow
 
 `registration_costestimate()` is the PostgreSQL cost adapter attached to every
 synthetic `IndexOptInfo`. PostgreSQL supplies only the `IndexPath`; Registration
 uses `path->indexinfo->indexoid` to recover the owned model from the ordered
-registry, then delegates the algorithm to `ivfflat_model_costestimate()`.
+registry, then delegates the algorithm to `ivfflat_model_costestimate()`. All
+relation-specific definition work has already happened during candidate
+derivation; the callback owns only pgvector-compatible path costing.
 
 The ordered list remains authoritative for public newest-first visitation,
 fake-OID lookup, and candidate traversal. A measured keyed-lookup experiment did
@@ -283,19 +300,29 @@ and borrowed by model matching.
 IVFFlat definition and knows how to derive relation-specific planner metadata.
 Its implementation owns:
 
-- relation, column, opclass, opfamily, and access-method metadata;
+- the registered relation OID, ordinary-column attribute number when applicable,
+  and serialized transformed key and predicate trees;
+- the index tablespace resolved from the registration-time
+  `default_tablespace` policy;
 - registration-time dimensions and page estimate;
-- NULL and vector-cosine zero-vector cardinality estimation;
-- stochastic list-occupancy page estimation;
-- parent/partition relation matching and attribute remapping;
+- pre-build list-occupancy and integer-page-phase estimation;
+- direct/ancestor matching and parent-to-leaf mapping of both key and predicate;
+- catalog-tree checks that make stale functions, operators, attributes, types,
+  or typmods fail closed;
+- PostgreSQL preparation of expression and predicate trees;
+- relation-specific predicate selectivity and page estimation;
 - `IndexOptInfo` construction;
 - pgvector-compatible IVFFlat costing.
+
+Opclass/type identity, dimensional validity, indexability rules, and physical
+item representation belong to `IvfflatType`; the model asks that policy instead
+of switching on opclass names.
 
 ### Lifecycle interface
 
 | Interface | Caller | Current use |
 |---|---|---|
-| `ivfflat_model_create(...)` | Registration create path | Validates relation/column/opclass/type and computes registration metadata. |
+| `ivfflat_model_create(...)` | Registration create path | Validates the relation and transformed key, captures PostgreSQL's omitted-`TABLESPACE` result, resolves storage policy, serializes key/predicate trees, and computes conservative registration metadata. |
 | `ivfflat_model_assign_identity(model, oid)` | Registration create path | Stores the fake OID and builds the readable index name. |
 
 Model allocation has no field-wise destroy interface. Registration owns the
@@ -306,10 +333,38 @@ that context.
 
 | Interface | Caller | Current use |
 |---|---|---|
-| `ivfflat_model_matches_relation(model, relid, ancestors)` | Registration injection | Matches the registered table directly or through borrowed, precomputed partition ancestry. |
-| `ivfflat_model_can_model_relation(...)` | Registration injection | Remaps the indexed column and validates type/typmod for the current relation. |
-| `ivfflat_model_make_index(...)` | Registration injection | Builds a synthetic one-column `IndexOptInfo` for the current `RelOptInfo`. |
+| `ivfflat_model_derive_index(...)` | Registration injection | Performs matching, catalog revalidation, tree remapping/preparation, row/page estimation, and `IndexOptInfo` construction as one fail-closed operation. |
 | `ivfflat_model_costestimate(...)` | Registration cost adapter | Runs generic index costing, probe-ratio adjustments, and the TOAST startup branch. |
+
+Returning `NULL` from derivation means the registration is not applicable or
+has become stale. Registration does not need to reproduce a
+match/can-model/make-index protocol, so the seam has one success value: a
+complete planner candidate.
+
+For expression candidates, `indexkeys[0]` is zero, `indexprs` contains the
+prepared expression, and `indextlist` exposes that same result type and typmod.
+For ordinary keys, `indexkeys[0]` is the mapped attribute number and `indexprs`
+is empty. Predicates are kept in PostgreSQL's implicit-AND form, leaving normal
+`check_index_predicates()` to decide implication and populate `predOK` and
+`indrestrictinfo`.
+
+Candidate tuple metadata follows PostgreSQL rather than physical AM exclusions:
+a full index advertises the base relation's `rel->tuples`, while a partial index
+advertises predicate-selective indexed rows. NULL and normalization exclusions
+still determine physical IVFFlat pages. Keeping those meanings separate matches
+PostgreSQL 16's `IndexOptInfo` contract.
+
+An omitted `TABLESPACE` is resolved once at registration, including PostgreSQL's
+ACL checks, and the captured OID becomes candidate `reltablespace`. A later
+`default_tablespace` change does not retroactively move the modeled definition.
+Dropping a captured tablespace makes derivation fail closed. Explicit
+`TABLESPACE` syntax remains outside the supported surface.
+
+For a direct leaf `EXPLAIN`, the planner already holds the leaf lock. Opening a
+registered partition parent with a blocking lock would invert PostgreSQL DDL's
+parent-to-child lock order. Parent-to-leaf tree mapping therefore takes the
+parent lock conditionally and returns `NULL` when it is unavailable; the next
+planning pass can derive the candidate after contention ends.
 
 ### Read-only inspection interface
 
@@ -321,36 +376,54 @@ not expose the model to the PostgreSQL SQL adapter.
 ### Two meanings of pages
 
 - The model's stored `pages` value is registration-time definition metadata and
-  is shown by the list interface.
-- `ivfflat_model_make_index()` recomputes pages from the current relation's
-  planner row estimate. This matters for partitions and changed statistics.
+  is shown by the list interface. It deliberately ignores a predicate and uses
+  a conservative no-expression-statistics policy.
+- `ivfflat_model_derive_index()` computes candidate pages from the current
+  relation's planner row estimate, supported column statistics, and mapped
+  predicate selectivity. This matters for partitions and changed statistics.
 
 ## `src/ivfflat_type.c` and `.h`
 
 ### Responsibility
 
-This module owns storage-type policy and physical item representation. There are
-currently two real type descriptions:
+This deep module is the authority for supported pgvector catalog identity,
+build-validity rules, indexable-row policy, and physical item representation.
+It accepts exactly seven official definitions:
 
-| Storage type | Component size | IVFFlat maximum | Accepted opclasses |
-|---|---:|---:|---|
-| `vector` | 4 bytes | 2,000 | L2, inner product, cosine |
-| `halfvec` | 2 bytes | 4,000 | L2 |
+| Storage type | IVFFlat maximum | Accepted official opclasses |
+|---|---:|---|
+| `vector(n)` | 2,000 | `vector_l2_ops`, `vector_ip_ops`, `vector_cosine_ops` |
+| `halfvec(n)` | 4,000 | `halfvec_l2_ops`, `halfvec_ip_ops`, `halfvec_cosine_ops` |
+| `bit(n)` | 64,000 | `bit_hamming_ops` |
 
-The descriptions are static process-lifetime values; callers borrow their
-opaque pointers.
+Each registration receives an opaque captured policy containing the extension,
+schema, access-method, type, opclass, opfamily, and support-procedure OIDs.
+Static specifications describe the expected official combinations; custom
+opclasses are rejected even when their names resemble an official one.
 
 ### Interface
 
 | Interface | Caller | Current use |
 |---|---|---|
-| `ivfflat_type_resolve(attribute_type, opclass, input_type)` | Model creation | Requires a supported pgvector type, matching opclass input type, and accepted opclass. |
-| `ivfflat_type_dimensions(type, typmod, column)` | Model creation | Converts a fixed typmod to dimensions or raises the appropriate PostgreSQL error. |
-| `ivfflat_type_accepts(type, attribute_type, typmod)` | Partition/current-relation validation | Checks that a relation remains compatible without raising an error. |
+| `ivfflat_type_resolve(attribute_type, access_method, opclass_name)` | Model creation | Applies PostgreSQL explicit/default opclass resolution, then requires exact official extension membership and support procedures. |
+| `ivfflat_type_dimensions(type, typmod, key_name)` | Model creation | Enforces a fixed typmod, the storage maximum, and support-procedure-driven spherical-k-means dimension validity. |
+| `ivfflat_type_accepts(type, result_type, typmod)` | Candidate derivation | Performs a pure compatibility check against an already revalidated policy. |
+| `ivfflat_type_is_valid(type)` | Candidate derivation | Rechecks every captured catalog identity and support procedure so stale registrations are withheld. |
+| `ivfflat_type_estimate_rows(type, relation, attnum, rows)` | Model creation and derivation | Returns `IvfflatRowEstimate`: indexable rows plus a dominant indexed-value fraction from column NULL/MCV statistics and optional support-procedure-2 norm calls; expression keys remain conservative. |
 | `ivfflat_type_page_layout(type, dimensions)` | Model page estimator | Returns aligned list-item and index-tuple sizes, including item identifiers. |
+| `ivfflat_type_*` identity accessors | Candidate construction | Lend validated access-method, input-type, opclass, opfamily, and readable names without exposing representation. |
 
 `IvfflatPageLayout` is an internal C interface between the type and model
-modules. It is not visible to SQL users.
+modules. Vector and halfvec use their dense datum headers and component widths;
+bit uses PostgreSQL's `VARBITTOTALLEN()` representation. It is not visible to
+SQL users.
+
+Page layout is deterministic storage policy; pre-build occupancy uncertainty is
+not. The model applies one storage-agnostic prior: split a known dominant MCV,
+use Poisson occupancy for sparse lists, and use a discrete-uniform integer-page
+phase plus one aggregate standard deviation for dense lists. A measured
+fixed-bit-specific phase/headroom policy did not generalize and was rejected,
+so `IvfflatType` exposes no stochastic tuning constants.
 
 ## Object ownership and lifetimes
 
@@ -362,7 +435,8 @@ flowchart TD
     Records["Registration owner records<br/>context + model pointers"]
     ModelContexts["Per-registration child contexts<br/>until drop/reset/session end"]
     Models["Opaque IvfflatModel + strings"]
-    Types["Static IvfflatType descriptions<br/>process lifetime"]
+    Policies["Captured IvfflatType<br/>catalog policy"]
+    Specs["Static supported-definition specs<br/>process lifetime"]
     PlannerContext["Planner memory context<br/>one planning pass"]
     Indexes["Synthetic IndexOptInfo nodes"]
     Info["RegistrationInfo snapshot<br/>one visitor callback"]
@@ -372,9 +446,11 @@ flowchart TD
     RegistryContext --> ModelContexts
     ModelContexts --> Records
     ModelContexts --> Models
+    ModelContexts --> Policies
     Lookup -.points to.-> Records
     Records -.points to.-> Models
-    Models -.borrow.-> Types
+    Models -.points to.-> Policies
+    Policies -.borrow.-> Specs
     Backend --> PlannerContext
     PlannerContext --> Indexes
     Models -->|derive| Indexes
@@ -382,8 +458,8 @@ flowchart TD
 
     classDef owned fill:#0f172a,color:#fff,stroke:#0f172a;
     classDef borrowed fill:#eef2ff,stroke:#4f46e5,stroke-dasharray:5 5;
-    class RegistryContext,Lookup,Records,ModelContexts,Models,PlannerContext,Indexes owned;
-    class Types,Info borrowed;
+    class RegistryContext,Lookup,Records,ModelContexts,Models,Policies,PlannerContext,Indexes owned;
+    class Specs,Info borrowed;
 ```
 
 Important lifetime rules:
@@ -392,7 +468,8 @@ Important lifetime rules:
    registration memory context; callers must not free them.
 2. `RegistrationInfo` is stack-backed during `registration_visit()` and must
    not be retained by a visitor.
-3. `IvfflatType` pointers refer to static immutable descriptions.
+3. Each model's `IvfflatType` policy lives in the same registration child
+   context; it borrows a static immutable supported-definition specification.
 4. Synthetic `IndexOptInfo` nodes belong to the active planner memory context.
 5. Creation errors delete only the attempt child context; earlier registrations remain valid.
 6. Drop invalidates pointers for exactly one registration and deletes its child context.
@@ -408,5 +485,5 @@ Important lifetime rules:
 | New pgvector storage type/opclass | `ivfflat_type.c` | model statistics/page logic, evidence matrix |
 | Page estimate discrepancy | `ivfflat_model.c` | `ivfflat_type_page_layout()`, physical evidence |
 | Cost discrepancy | `ivfflat_model_costestimate()` | pgvector baseline and planner settings |
-| Partition behavior | model relation-match functions | Registration candidate injection |
+| Partition or expression behavior | `ivfflat_model_derive_index()` | Registration candidate injection and PostgreSQL tree mapping |
 | Fake OID or session lifecycle | `registration.c` | list/name SQL adapters |

@@ -1,8 +1,13 @@
 # Application contract check
 
 This fast integration check uses only SQL that a real application can issue.
-It verifies same-connection planning, cross-connection isolation, execution
-safety, absence of a physical catalog index, the enable switch, and reset.
+It verifies fresh-backend cost defaults, same-connection planning,
+cross-connection isolation, execution safety, absence of a physical catalog
+index, the enable switch, and reset. It also compares full NULL-heavy, partial,
+expression, partition, and all-seven-opclass behavior with physical PostgreSQL
+semantics, verifies omitted-TABLESPACE costing, and proves parent-lock
+contention fails closed while confirming planner-time sizing leaves
+registration metadata unchanged.
 
 The target database must already contain the `vector` and `pgvector_hypo`
 extensions. The test role needs permission to create a schema.
@@ -24,7 +29,7 @@ make appcheck \
 The runner creates a uniquely named schema, loads 50,000 small vectors, runs
 the checks through two independent connections, normalizes the relevant planner
 settings, and removes the schema even when a check fails. It discovers relocated
-`vector` and `pgvector_hypo` schemas automatically. Success is reported by six
+`vector` and `pgvector_hypo` schemas automatically. Success is reported by 18
 `PASS` lines and exit status 0.
 
 Use a direct or session-pooled connection. A transaction-pooled connection is

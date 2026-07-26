@@ -1,5 +1,10 @@
 # IVFFlat upstream gap analysis
 
+> Historical investigation input. Issues #3–#13 subsequently closed the
+> storage/opclass, partial, expression, partition, and lifecycle gaps described
+> below. The current supported and deliberately unsupported contract is
+> [`docs/compatibility.md`](../compatibility.md).
+
 Inspected 2026-07-25 against:
 
 - pgvector `master` [`a6420355`](https://github.com/pgvector/pgvector/tree/a6420355c5d1c08f4c5fbd5112fc17e4cf3b5eb5)
@@ -85,9 +90,20 @@ For official opclasses, type-aware catalog metadata can identify norm exclusion 
 
 ### P1: tighter physical page-layout model
 
-The model now mirrors physical integer item capacity per page and always allocates at least one entry page per list, matching the `PageGetFreeSpace()` build behavior ([tuple pages](https://github.com/pgvector/pgvector/blob/v0.8.5/src/ivfbuild.c#L280-L331), [list pages](https://github.com/pgvector/pgvector/blob/v0.8.5/src/ivfbuild.c#L510-L555)). Because k-means assignments do not exist before a physical build, it models equal-probability list occupancy with binomial variance, using Poisson and normal approximations for page-boundary waste.
+The model now mirrors physical integer item capacity per page and always
+allocates at least one entry page per list, matching the `PageGetFreeSpace()`
+build behavior ([tuple pages](https://github.com/pgvector/pgvector/blob/v0.8.5/src/ivfbuild.c#L280-L331),
+[list pages](https://github.com/pgvector/pgvector/blob/v0.8.5/src/ivfbuild.c#L510-L555)).
+Because k-means assignments do not exist before a physical build, the current
+model splits a known dominant MCV, uses Poisson occupancy for sparse lists, and
+uses a discrete-uniform integer-page phase plus one aggregate standard
+deviation for dense lists.
 
-The 100,000-row v0.8.5 evidence run measured 0.17% maximum page error across SIFT, GloVe, Last.fm, and the TOAST boundary case. Dataset-specific k-means skew, dead tuples, and later inserts remain prediction limits and should continue to be measured rather than hidden.
+The original 100,000-row v0.8.5 evidence run measured 0.17% maximum page error
+across SIFT, GloVe, Last.fm, and the TOAST boundary case. The later
+seven-opclass run is recorded in the compatibility contract. Dataset-specific
+k-means skew, dead tuples, and later inserts remain prediction limits and
+should continue to be measured rather than hidden.
 
 ### P2: PostgreSQL-major compatibility
 
