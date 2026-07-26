@@ -50,6 +50,13 @@ jobs:
         shell: bash
         run: echo "PG_CONFIG=$(command -v pg_config)" >> "$GITHUB_ENV"
 
+      - name: Install pgvector package on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-16-pgvector
+
       - name: Install PostgreSQL 16 on macOS
         if: runner.os == 'macOS'
         shell: bash
@@ -60,19 +67,12 @@ jobs:
           echo "PG_CONFIG=$pg_bin/pg_config" >> "$GITHUB_ENV"
 
       - name: Check out pgvector 0.8.5
+        if: runner.os == 'macOS'
         uses: actions/checkout@v7
         with:
           repository: pgvector/pgvector
           ref: v0.8.5
           path: pgvector
-
-      - name: Build and install pgvector on Linux
-        if: runner.os == 'Linux'
-        working-directory: pgvector
-        shell: bash
-        run: |
-          make PG_CONFIG="$PG_CONFIG"
-          sudo make install PG_CONFIG="$PG_CONFIG"
 
       - name: Build and install pgvector on macOS
         if: runner.os == 'macOS'
@@ -118,12 +118,18 @@ jobs:
       - name: Install package and load it in PostgreSQL
         shell: bash
         run: |
-          archive="$(find dist -name '*.tar.gz' -print -quit)"
-          extract_dir="$RUNNER_TEMP/package-runtime"
-          mkdir -p "$extract_dir"
-          tar -xzf "$archive" -C "$extract_dir"
-          package_dir="$(find "$extract_dir" -mindepth 1 -maxdepth 1 -type d)"
-          PG_CONFIG="$PG_CONFIG" "$package_dir/install.sh"
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            sudo apt-get install -y ./dist/*.deb
+          else
+            archive="$(find dist -name '*.tar.gz' -print -quit)"
+            extract_dir="$RUNNER_TEMP/package-runtime"
+            mkdir -p "$extract_dir"
+            tar -xzf "$archive" -C "$extract_dir"
+            package_dir="$(
+              find "$extract_dir" -mindepth 1 -maxdepth 1 -type d
+            )"
+            PG_CONFIG="$PG_CONFIG" "$package_dir/install.sh"
+          fi
 
           data_dir="$RUNNER_TEMP/pgvector-hypo-package-data"
           socket_dir="$RUNNER_TEMP/pgvector-hypo-package-socket"
