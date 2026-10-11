@@ -1,0 +1,16 @@
+*.bc
+*.d
+*.dylib
+*.o
+*.so
+*.dll
+
+/results/
+/regression.diffs
+/regression.out
+/tmp_check/
+/artifacts/
+/dist/
+/.agy-bridge-artifacts/
+__pycache__/
+*.py[cod]

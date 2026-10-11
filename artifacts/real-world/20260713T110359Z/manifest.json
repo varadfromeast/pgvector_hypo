@@ -1,0 +1,42 @@
+{
+  "server_version_num": "160014",
+  "extensions": {
+    "pgvector_hypo": "0.1.0",
+    "vector": "0.8.2"
+  },
+  "settings": {
+    "cpu_index_tuple_cost": "0.005",
+    "cpu_operator_cost": "0.0025",
+    "cpu_tuple_cost": "0.01",
+    "maintenance_work_mem": "524288",
+    "random_page_cost": "4",
+    "seq_page_cost": "1",
+    "work_mem": "65536"
+  },
+  "generated_at": "2026-07-13T11:03:59.701362+00:00",
+  "arguments": {
+    "datasets": [
+      "sift-128-euclidean"
+    ],
+    "rows": 1000,
+    "limits": [
+      10
+    ],
+    "filters": [
+      "all"
+    ],
+    "list_multipliers": [
+      1.0
+    ]
+  },
+  "datasets": [
+    {
+      "name": "sift-128-euclidean",
+      "path": "/Users/varad/.cache/pgvector_hypo/sift-128-euclidean.hdf5",
+      "sha256": "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984",
+      "rows_loaded": 1000,
+      "dimensions": 128,
+      "opclass": "vector_l2_ops"
+    }
+  ]
+}

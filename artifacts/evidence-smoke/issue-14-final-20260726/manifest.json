@@ -1,0 +1,179 @@
+{
+  "server_version_num": "160014",
+  "extensions": {
+    "pgvector_hypo": "0.1.0",
+    "vector": "0.8.5"
+  },
+  "settings": {
+    "cpu_index_tuple_cost": "0.005",
+    "cpu_operator_cost": "0.0025",
+    "cpu_tuple_cost": "0.01",
+    "maintenance_work_mem": "524288",
+    "random_page_cost": "4",
+    "seq_page_cost": "1",
+    "work_mem": "65536"
+  },
+  "ivfflat_settings": {},
+  "generated_at": "2026-07-25T20:23:03.061125+00:00",
+  "suite": "bounded-generated-differential-smoke",
+  "arguments": {
+    "rows": 4000,
+    "dimensions": 32,
+    "list_counts": [
+      4,
+      8
+    ],
+    "physical_page_samples": 2
+  },
+  "datasets": [
+    {
+      "name": "sift-128-euclidean",
+      "rows_loaded": 4000,
+      "dimensions": 32,
+      "opclass": "vector_l2_ops",
+      "storage_type": "vector",
+      "source": "deterministic generated CI source workload",
+      "sha256": "248215e718c78a17b4c62ef25bd441f860e470a6c174dd3e1b4e24fbf232e201",
+      "checksum_scope": "generator definition",
+      "signed_values": false,
+      "relation_statistics": {
+        "reltuples": 4000.0,
+        "relpages": 89,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "glove-100-angular",
+      "rows_loaded": 4000,
+      "dimensions": 32,
+      "opclass": "vector_cosine_ops",
+      "storage_type": "vector",
+      "source": "deterministic generated CI source workload",
+      "sha256": "8f696b79ccdce54761f6a711894f45ded51b2364158d73554b671bafeea3a48b",
+      "checksum_scope": "generator definition",
+      "signed_values": true,
+      "relation_statistics": {
+        "reltuples": 4000.0,
+        "relpages": 89,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "lastfm-64-dot",
+      "rows_loaded": 4000,
+      "dimensions": 32,
+      "opclass": "vector_ip_ops",
+      "storage_type": "vector",
+      "source": "deterministic generated CI source workload",
+      "sha256": "afeb328dd42db122e134f5d8dad2f27d850f14996ded1bf8f032c32ef319a2d7",
+      "checksum_scope": "generator definition",
+      "signed_values": false,
+      "relation_statistics": {
+        "reltuples": 4000.0,
+        "relpages": 89,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "sift-128-euclidean-halfvec-l2",
+      "rows_loaded": 4000,
+      "source_rows_loaded": 4000,
+      "dimensions": 32,
+      "opclass": "halfvec_l2_ops",
+      "storage_type": "halfvec",
+      "source": "deterministic derivation from generated source",
+      "source_dataset": "sift-128-euclidean",
+      "sha256": "248215e718c78a17b4c62ef25bd441f860e470a6c174dd3e1b4e24fbf232e201",
+      "source_sha256": "248215e718c78a17b4c62ef25bd441f860e470a6c174dd3e1b4e24fbf232e201",
+      "derivation_sha256": "dfcc7eeb93730e8d6014bb08b6f2013ba6324cdff69a3fe537c9f173d5a222d1",
+      "derivation": "embedding::halfvec(32)",
+      "checksum_scope": "source generator plus deterministic SQL derivation",
+      "relation_statistics": {
+        "reltuples": 4000.0,
+        "relpages": 58,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "lastfm-64-dot-halfvec-ip",
+      "rows_loaded": 4000,
+      "source_rows_loaded": 4000,
+      "dimensions": 32,
+      "opclass": "halfvec_ip_ops",
+      "storage_type": "halfvec",
+      "source": "deterministic derivation from generated source",
+      "source_dataset": "lastfm-64-dot",
+      "sha256": "afeb328dd42db122e134f5d8dad2f27d850f14996ded1bf8f032c32ef319a2d7",
+      "source_sha256": "afeb328dd42db122e134f5d8dad2f27d850f14996ded1bf8f032c32ef319a2d7",
+      "derivation_sha256": "f23db3d44652dad1019cd83d757c9666c41b5f7b3dc647439ce98d236b20595e",
+      "derivation": "embedding::halfvec(32)",
+      "checksum_scope": "source generator plus deterministic SQL derivation",
+      "relation_statistics": {
+        "reltuples": 4000.0,
+        "relpages": 58,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "glove-100-angular-halfvec-cosine",
+      "rows_loaded": 4000,
+      "source_rows_loaded": 4000,
+      "dimensions": 32,
+      "opclass": "halfvec_cosine_ops",
+      "storage_type": "halfvec",
+      "source": "deterministic derivation from generated source",
+      "source_dataset": "glove-100-angular",
+      "sha256": "8f696b79ccdce54761f6a711894f45ded51b2364158d73554b671bafeea3a48b",
+      "source_sha256": "8f696b79ccdce54761f6a711894f45ded51b2364158d73554b671bafeea3a48b",
+      "derivation_sha256": "1caa643070a4074c2bab7e9c4eaaa14887f710770f5e662afafa0fcda5c6bc4b",
+      "derivation": "embedding::halfvec(32)",
+      "checksum_scope": "source generator plus deterministic SQL derivation",
+      "relation_statistics": {
+        "reltuples": 4000.0,
+        "relpages": 58,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "glove-100-angular-bit-hamming",
+      "rows_loaded": 4000,
+      "source_rows_loaded": 4000,
+      "dimensions": 32,
+      "opclass": "bit_hamming_ops",
+      "storage_type": "bit",
+      "source": "deterministic derivation from generated source",
+      "source_dataset": "glove-100-angular",
+      "sha256": "8f696b79ccdce54761f6a711894f45ded51b2364158d73554b671bafeea3a48b",
+      "source_sha256": "8f696b79ccdce54761f6a711894f45ded51b2364158d73554b671bafeea3a48b",
+      "derivation_sha256": "e70df99f8ba9f8b62730211e94a5b514a6b3c5c0c115ae02a285903a32e24278",
+      "derivation": "binary_quantize(embedding)::bit(32)",
+      "checksum_scope": "source generator plus deterministic SQL derivation",
+      "relation_statistics": {
+        "reltuples": 4000.0,
+        "relpages": 30,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "synthetic-2000-toasted-l2",
+      "rows_loaded": 1000,
+      "dimensions": 2000,
+      "opclass": "vector_l2_ops",
+      "storage_type": "vector",
+      "source": "deterministic generated TOAST boundary",
+      "relation_statistics": {
+        "reltuples": 1000.0,
+        "relpages": 8,
+        "embedding_stanullfrac": 0.0
+      }
+    }
+  ],
+  "evidence": {
+    "baseline_cases": 29,
+    "plan_cases": 314,
+    "page_cases": 15,
+    "plan_mismatches": 0,
+    "safety_failures": [],
+    "passed": true
+  }
+}

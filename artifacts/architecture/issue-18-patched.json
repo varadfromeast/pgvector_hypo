@@ -1,0 +1,63 @@
+{
+  "database_version": "16.14 (Homebrew)",
+  "label": "issue-18-patched",
+  "psql_version": "psql (PostgreSQL) 16.14 (Homebrew)",
+  "recorded_at": "2026-07-25T19:01:14.630053+00:00",
+  "results": [
+    {
+      "maximum_ms": 0.422,
+      "median_ms": 0.155,
+      "minimum_ms": 0.147,
+      "p95_ms": 0.235,
+      "partition_leaves": 1,
+      "registrations": 1,
+      "repetitions": 25
+    },
+    {
+      "maximum_ms": 0.378,
+      "median_ms": 0.145,
+      "minimum_ms": 0.13,
+      "p95_ms": 0.203,
+      "partition_leaves": 1,
+      "registrations": 50,
+      "repetitions": 25
+    },
+    {
+      "maximum_ms": 1.9,
+      "median_ms": 0.485,
+      "minimum_ms": 0.455,
+      "p95_ms": 1.295,
+      "partition_leaves": 1,
+      "registrations": 200,
+      "repetitions": 25
+    },
+    {
+      "maximum_ms": 0.468,
+      "median_ms": 0.137,
+      "minimum_ms": 0.109,
+      "p95_ms": 0.172,
+      "partition_leaves": 8,
+      "registrations": 1,
+      "repetitions": 25
+    },
+    {
+      "maximum_ms": 3.626,
+      "median_ms": 2.794,
+      "minimum_ms": 2.351,
+      "p95_ms": 2.992,
+      "partition_leaves": 8,
+      "registrations": 50,
+      "repetitions": 25
+    },
+    {
+      "maximum_ms": 5.666,
+      "median_ms": 3.063,
+      "minimum_ms": 2.881,
+      "p95_ms": 3.355,
+      "partition_leaves": 8,
+      "registrations": 200,
+      "repetitions": 25
+    }
+  ],
+  "schema_version": 1
+}

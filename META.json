@@ -1,0 +1,39 @@
+{
+  "name": "pgvector_hypo",
+  "abstract": "Hypothetical IVFFlat indexes for pgvector",
+  "description": "A PostgreSQL extension for testing hypothetical pgvector IVFFlat indexes in EXPLAIN without building physical indexes.",
+  "version": "0.1.0",
+  "maintainer": [
+    "Varad Thokal <53967111+varadfromeast@users.noreply.github.com>"
+  ],
+  "license": "postgresql",
+  "provides": {
+    "pgvector_hypo": {
+      "file": "sql/pgvector_hypo--0.1.0.sql",
+      "version": "0.1.0"
+    }
+  },
+  "prereqs": {
+    "runtime": {
+      "requires": {
+        "PostgreSQL": ">= 16.0.0, < 17.0.0",
+        "vector": "0.8.0"
+      }
+    }
+  },
+  "resources": {
+    "repository": {
+      "url": "https://github.com/varadfromeast/pgvector_hypo",
+      "web": "https://github.com/varadfromeast/pgvector_hypo",
+      "type": "git"
+    },
+    "bugtracker": {
+      "web": "https://github.com/varadfromeast/pgvector_hypo/issues"
+    }
+  },
+  "generated_by": "Codex",
+  "meta-spec": {
+    "version": "1.0.0",
+    "url": "https://pgxn.org/meta/spec.txt"
+  }
+}

@@ -1,0 +1,186 @@
+{
+  "server_version_num": "160014",
+  "extensions": {
+    "pgvector_hypo": "0.1.0",
+    "vector": "0.8.5"
+  },
+  "settings": {
+    "cpu_index_tuple_cost": "0.005",
+    "cpu_operator_cost": "0.0025",
+    "cpu_tuple_cost": "0.01",
+    "maintenance_work_mem": "524288",
+    "random_page_cost": "4",
+    "seq_page_cost": "1",
+    "work_mem": "65536"
+  },
+  "ivfflat_settings": {},
+  "generated_at": "2026-07-25T19:01:07.181720+00:00",
+  "arguments": {
+    "datasets": [
+      "sift-128-euclidean",
+      "glove-100-angular",
+      "lastfm-64-dot"
+    ],
+    "rows": 10000,
+    "limits": [
+      1,
+      10,
+      100,
+      1000
+    ],
+    "filters": [
+      "all",
+      "category_10pct",
+      "tenant_1pct",
+      "tenant_0_1pct"
+    ],
+    "list_multipliers": [
+      0.25,
+      1.0,
+      4.0
+    ]
+  },
+  "datasets": [
+    {
+      "name": "sift-128-euclidean",
+      "path": "/Users/varad/.cache/pgvector_hypo/sift-128-euclidean.hdf5",
+      "sha256": "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984",
+      "rows_loaded": 10000,
+      "dimensions": 128,
+      "opclass": "vector_l2_ops",
+      "source": "ANN Benchmarks",
+      "relation_statistics": {
+        "reltuples": 10000.0,
+        "relpages": 752,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "glove-100-angular",
+      "path": "/Users/varad/.cache/pgvector_hypo/glove-100-angular.hdf5",
+      "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+      "rows_loaded": 10000,
+      "dimensions": 100,
+      "opclass": "vector_cosine_ops",
+      "source": "ANN Benchmarks",
+      "relation_statistics": {
+        "reltuples": 10000.0,
+        "relpages": 608,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "lastfm-64-dot",
+      "path": "/Users/varad/.cache/pgvector_hypo/lastfm-64-dot.hdf5",
+      "sha256": "2bb2886857b01fabf939fcb7478717cd9ecf03b3fa66f0f0bef325f510ce38fd",
+      "rows_loaded": 10000,
+      "dimensions": 65,
+      "opclass": "vector_ip_ops",
+      "source": "ANN Benchmarks",
+      "relation_statistics": {
+        "reltuples": 10000.0,
+        "relpages": 416,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "sift-128-euclidean-halfvec-l2",
+      "path": "/Users/varad/.cache/pgvector_hypo/sift-128-euclidean.hdf5",
+      "sha256": "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984",
+      "rows_loaded": 10000,
+      "dimensions": 128,
+      "opclass": "halfvec_l2_ops",
+      "storage_type": "halfvec",
+      "source": "ANN Benchmarks SIFT-128 cast to halfvec",
+      "relation_statistics": {
+        "reltuples": 10000.0,
+        "relpages": 448,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "synthetic-2000-toasted-l2",
+      "rows_loaded": 1000,
+      "dimensions": 2000,
+      "opclass": "vector_l2_ops",
+      "source": "deterministic synthetic TOAST boundary",
+      "sha256": "2efff6b1c769c22e6c7dd5e3279f6641dc092fd635e833647683ace7fd4ecf05",
+      "checksum_scope": "generator definition",
+      "relation_statistics": {
+        "reltuples": 1000.0,
+        "relpages": 8,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "synthetic-halfvec-min-empty",
+      "rows_loaded": 0,
+      "dimensions": 1,
+      "opclass": "halfvec_l2_ops",
+      "storage_type": "halfvec",
+      "source": "deterministic synthetic halfvec workload",
+      "null_heavy": false,
+      "relation_statistics": {
+        "reltuples": 0.0,
+        "relpages": 0,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "synthetic-halfvec-typical-small",
+      "rows_loaded": 25,
+      "dimensions": 129,
+      "opclass": "halfvec_l2_ops",
+      "storage_type": "halfvec",
+      "source": "deterministic synthetic halfvec workload",
+      "null_heavy": false,
+      "relation_statistics": {
+        "reltuples": 25.0,
+        "relpages": 1,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "synthetic-halfvec-typical-large",
+      "rows_loaded": 10000,
+      "dimensions": 129,
+      "opclass": "halfvec_l2_ops",
+      "storage_type": "halfvec",
+      "source": "deterministic synthetic halfvec workload",
+      "null_heavy": false,
+      "relation_statistics": {
+        "reltuples": 10000.0,
+        "relpages": 385,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "synthetic-halfvec-typical-null-heavy",
+      "rows_loaded": 10000,
+      "dimensions": 129,
+      "opclass": "halfvec_l2_ops",
+      "storage_type": "halfvec",
+      "source": "deterministic synthetic halfvec workload",
+      "null_heavy": true,
+      "relation_statistics": {
+        "reltuples": 10000.0,
+        "relpages": 218,
+        "embedding_stanullfrac": 0.5
+      }
+    },
+    {
+      "name": "synthetic-halfvec-max-empty",
+      "rows_loaded": 0,
+      "dimensions": 4000,
+      "opclass": "halfvec_l2_ops",
+      "storage_type": "halfvec",
+      "source": "deterministic synthetic halfvec workload",
+      "null_heavy": false,
+      "relation_statistics": {
+        "reltuples": 0.0,
+        "relpages": 0,
+        "embedding_stanullfrac": 0.0
+      }
+    }
+  ]
+}

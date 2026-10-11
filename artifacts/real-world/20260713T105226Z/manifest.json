@@ -1,0 +1,67 @@
+{
+  "server_version_num": "160014",
+  "extensions": {
+    "pgvector_hypo": "0.1.0",
+    "vector": "0.8.2"
+  },
+  "settings": {
+    "cpu_index_tuple_cost": "0.005",
+    "cpu_operator_cost": "0.0025",
+    "cpu_tuple_cost": "0.01",
+    "maintenance_work_mem": "524288",
+    "random_page_cost": "4",
+    "seq_page_cost": "1",
+    "work_mem": "65536"
+  },
+  "generated_at": "2026-07-13T10:54:54.936040+00:00",
+  "arguments": {
+    "datasets": [
+      "sift-128-euclidean",
+      "glove-100-angular",
+      "lastfm-64-dot"
+    ],
+    "rows": 100000,
+    "limits": [
+      1,
+      10,
+      100
+    ],
+    "filters": [
+      "all",
+      "category_10pct",
+      "tenant_1pct",
+      "tenant_0_1pct"
+    ],
+    "list_multipliers": [
+      0.25,
+      1.0,
+      4.0
+    ]
+  },
+  "datasets": [
+    {
+      "name": "sift-128-euclidean",
+      "path": "/Users/varad/.cache/pgvector_hypo/sift-128-euclidean.hdf5",
+      "sha256": "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984",
+      "rows_loaded": 100000,
+      "dimensions": 128,
+      "opclass": "vector_l2_ops"
+    },
+    {
+      "name": "glove-100-angular",
+      "path": "/Users/varad/.cache/pgvector_hypo/glove-100-angular.hdf5",
+      "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+      "rows_loaded": 100000,
+      "dimensions": 100,
+      "opclass": "vector_cosine_ops"
+    },
+    {
+      "name": "lastfm-64-dot",
+      "path": "/Users/varad/.cache/pgvector_hypo/lastfm-64-dot.hdf5",
+      "sha256": "2bb2886857b01fabf939fcb7478717cd9ecf03b3fa66f0f0bef325f510ce38fd",
+      "rows_loaded": 100000,
+      "dimensions": 65,
+      "opclass": "vector_ip_ops"
+    }
+  ]
+}

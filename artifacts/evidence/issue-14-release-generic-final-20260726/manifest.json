@@ -1,0 +1,265 @@
+{
+  "server_version_num": "160014",
+  "extensions": {
+    "pgvector_hypo": "0.1.0",
+    "vector": "0.8.5"
+  },
+  "settings": {
+    "cpu_index_tuple_cost": "0.005",
+    "cpu_operator_cost": "0.0025",
+    "cpu_tuple_cost": "0.01",
+    "maintenance_work_mem": "524288",
+    "random_page_cost": "4",
+    "seq_page_cost": "1",
+    "work_mem": "65536"
+  },
+  "ivfflat_settings": {},
+  "generated_at": "2026-07-25T21:03:36.789042+00:00",
+  "arguments": {
+    "datasets": [
+      "sift-128-euclidean",
+      "glove-100-angular",
+      "lastfm-64-dot"
+    ],
+    "rows": 100000,
+    "limits": [
+      1,
+      10,
+      100,
+      1000
+    ],
+    "filters": [
+      "all",
+      "category_10pct",
+      "tenant_1pct",
+      "tenant_0_1pct"
+    ],
+    "list_multipliers": [
+      0.25,
+      1.0,
+      4.0
+    ],
+    "physical_page_samples": 3,
+    "physical_sample_policy": "median_page_build"
+  },
+  "datasets": [
+    {
+      "name": "sift-128-euclidean",
+      "path": "/Users/varad/.cache/pgvector_hypo/sift-128-euclidean.hdf5",
+      "sha256": "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984",
+      "rows_loaded": 100000,
+      "dimensions": 128,
+      "opclass": "vector_l2_ops",
+      "source": "ANN Benchmarks",
+      "relation_statistics": {
+        "reltuples": 100000.0,
+        "relpages": 7152,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "glove-100-angular",
+      "path": "/Users/varad/.cache/pgvector_hypo/glove-100-angular.hdf5",
+      "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+      "rows_loaded": 100000,
+      "dimensions": 100,
+      "opclass": "vector_cosine_ops",
+      "source": "ANN Benchmarks",
+      "relation_statistics": {
+        "reltuples": 100000.0,
+        "relpages": 5600,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "lastfm-64-dot",
+      "path": "/Users/varad/.cache/pgvector_hypo/lastfm-64-dot.hdf5",
+      "sha256": "2bb2886857b01fabf939fcb7478717cd9ecf03b3fa66f0f0bef325f510ce38fd",
+      "rows_loaded": 100000,
+      "dimensions": 65,
+      "opclass": "vector_ip_ops",
+      "source": "ANN Benchmarks",
+      "relation_statistics": {
+        "reltuples": 100000.0,
+        "relpages": 4000,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "sift-128-euclidean-halfvec-l2",
+      "path": "/Users/varad/.cache/pgvector_hypo/sift-128-euclidean.hdf5",
+      "sha256": "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984",
+      "source_sha256": "dd6f0a6ed6b7ebb8934680f861a33ed01ff33991eaee4fd60914d854a0ca5984",
+      "derivation_sha256": "909488c2bb06646f1245e38bbb840df4fa98a8cc640e42b6b39fe4fd9ccf68dd",
+      "checksum_scope": "source file plus deterministic SQL derivation",
+      "source_dataset": "sift-128-euclidean",
+      "derivation": "embedding::halfvec(128)",
+      "rows_loaded": 100000,
+      "source_rows_loaded": 100000,
+      "dimensions": 128,
+      "opclass": "halfvec_l2_ops",
+      "storage_type": "halfvec",
+      "source": "derived from the already-loaded ANN Benchmarks relation",
+      "relation_statistics": {
+        "reltuples": 100000.0,
+        "relpages": 3847,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "lastfm-64-dot-halfvec-ip",
+      "path": "/Users/varad/.cache/pgvector_hypo/lastfm-64-dot.hdf5",
+      "sha256": "2bb2886857b01fabf939fcb7478717cd9ecf03b3fa66f0f0bef325f510ce38fd",
+      "source_sha256": "2bb2886857b01fabf939fcb7478717cd9ecf03b3fa66f0f0bef325f510ce38fd",
+      "derivation_sha256": "d259a26dcd41294d57847c5d161f7f342a363bac4717d34f66c2516ee359f641",
+      "checksum_scope": "source file plus deterministic SQL derivation",
+      "source_dataset": "lastfm-64-dot",
+      "derivation": "embedding::halfvec(65)",
+      "rows_loaded": 100000,
+      "source_rows_loaded": 100000,
+      "dimensions": 65,
+      "opclass": "halfvec_ip_ops",
+      "storage_type": "halfvec",
+      "source": "derived from the already-loaded ANN Benchmarks relation",
+      "relation_statistics": {
+        "reltuples": 100000.0,
+        "relpages": 2326,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "glove-100-angular-halfvec-cosine",
+      "path": "/Users/varad/.cache/pgvector_hypo/glove-100-angular.hdf5",
+      "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+      "source_sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+      "derivation_sha256": "80641fe198539a52d43ec9f5e17fac4bb4756b00c9ac21d5648177e7d722a2c6",
+      "checksum_scope": "source file plus deterministic SQL derivation",
+      "source_dataset": "glove-100-angular",
+      "derivation": "embedding::halfvec(100)",
+      "rows_loaded": 100000,
+      "source_rows_loaded": 100000,
+      "dimensions": 100,
+      "opclass": "halfvec_cosine_ops",
+      "storage_type": "halfvec",
+      "source": "derived from the already-loaded ANN Benchmarks relation",
+      "relation_statistics": {
+        "reltuples": 100000.0,
+        "relpages": 3125,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "glove-100-angular-bit-hamming",
+      "path": "/Users/varad/.cache/pgvector_hypo/glove-100-angular.hdf5",
+      "sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+      "source_sha256": "544af1d5e84e112cd4749571dcfd8ca109818a572f850af75a3a09e093a953c4",
+      "derivation_sha256": "5249b71c396be3c4e0e10f91025050f2db8e97c48d550c6fcf9f7f8ea9ec5a21",
+      "checksum_scope": "source file plus deterministic SQL derivation",
+      "source_dataset": "glove-100-angular",
+      "derivation": "binary_quantize(embedding)::bit(100)",
+      "rows_loaded": 100000,
+      "source_rows_loaded": 100000,
+      "dimensions": 100,
+      "opclass": "bit_hamming_ops",
+      "storage_type": "bit",
+      "source": "derived from the already-loaded ANN Benchmarks relation",
+      "relation_statistics": {
+        "reltuples": 100000.0,
+        "relpages": 834,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "synthetic-2000-toasted-l2",
+      "rows_loaded": 1000,
+      "dimensions": 2000,
+      "opclass": "vector_l2_ops",
+      "source": "deterministic synthetic TOAST boundary",
+      "sha256": "2efff6b1c769c22e6c7dd5e3279f6641dc092fd635e833647683ace7fd4ecf05",
+      "checksum_scope": "generator definition",
+      "relation_statistics": {
+        "reltuples": 1000.0,
+        "relpages": 8,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "synthetic-halfvec-min-empty",
+      "rows_loaded": 0,
+      "dimensions": 1,
+      "opclass": "halfvec_l2_ops",
+      "storage_type": "halfvec",
+      "source": "deterministic synthetic halfvec workload",
+      "null_heavy": false,
+      "relation_statistics": {
+        "reltuples": 0.0,
+        "relpages": 0,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "synthetic-halfvec-typical-small",
+      "rows_loaded": 25,
+      "dimensions": 129,
+      "opclass": "halfvec_l2_ops",
+      "storage_type": "halfvec",
+      "source": "deterministic synthetic halfvec workload",
+      "null_heavy": false,
+      "relation_statistics": {
+        "reltuples": 25.0,
+        "relpages": 1,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "synthetic-halfvec-typical-large",
+      "rows_loaded": 100000,
+      "dimensions": 129,
+      "opclass": "halfvec_l2_ops",
+      "storage_type": "halfvec",
+      "source": "deterministic synthetic halfvec workload",
+      "null_heavy": false,
+      "relation_statistics": {
+        "reltuples": 100000.0,
+        "relpages": 3847,
+        "embedding_stanullfrac": 0.0
+      }
+    },
+    {
+      "name": "synthetic-halfvec-typical-null-heavy",
+      "rows_loaded": 100000,
+      "dimensions": 129,
+      "opclass": "halfvec_l2_ops",
+      "storage_type": "halfvec",
+      "source": "deterministic synthetic halfvec workload",
+      "null_heavy": true,
+      "relation_statistics": {
+        "reltuples": 100000.0,
+        "relpages": 2174,
+        "embedding_stanullfrac": 0.499
+      }
+    },
+    {
+      "name": "synthetic-halfvec-max-empty",
+      "rows_loaded": 0,
+      "dimensions": 4000,
+      "opclass": "halfvec_l2_ops",
+      "storage_type": "halfvec",
+      "source": "deterministic synthetic halfvec workload",
+      "null_heavy": false,
+      "relation_statistics": {
+        "reltuples": 0.0,
+        "relpages": 0,
+        "embedding_stanullfrac": 0.0
+      }
+    }
+  ],
+  "evidence": {
+    "baseline_cases": 118,
+    "plan_cases": 2032,
+    "page_cases": 27,
+    "plan_mismatches": 2,
+    "safety_failures": [],
+    "passed": false
+  }
+}

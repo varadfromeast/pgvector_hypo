@@ -1,0 +1,163 @@
+{
+  "summary": {
+    "plan_cases": 1,
+    "plan_mismatches": 0,
+    "page_error_median": 0.014492753623188406,
+    "page_error_p95": 0.014492753623188406,
+    "startup_cost_error_median": 0.0,
+    "startup_cost_error_p95": 0.0,
+    "total_cost_error_median": 0.0,
+    "total_cost_error_p95": 0.0,
+    "passed": true
+  },
+  "pages": [
+    {
+      "dataset": "sift-128-euclidean",
+      "lists": 1,
+      "physical_pages": 69,
+      "hypothetical_pages": 68,
+      "page_error": 0.014492753623188406
+    }
+  ],
+  "plans": [
+    {
+      "dataset": "sift-128-euclidean",
+      "lists": 1,
+      "probes": 1,
+      "limit": 10,
+      "filter_name": "all",
+      "physical_uses_ivfflat": false,
+      "hypothetical_uses_ivfflat": false,
+      "plan_agrees": true,
+      "physical_node": "Seq Scan",
+      "hypothetical_node": "Seq Scan",
+      "physical_startup_cost": 146.11,
+      "hypothetical_startup_cost": 146.11,
+      "startup_cost_error": 0.0,
+      "physical_total_cost": 146.13,
+      "hypothetical_total_cost": 146.13,
+      "total_cost_error": 0.0,
+      "physical_plan": {
+        "Node Type": "Limit",
+        "Parallel Aware": false,
+        "Async Capable": false,
+        "Startup Cost": 146.11,
+        "Total Cost": 146.13,
+        "Plan Rows": 10,
+        "Plan Width": 16,
+        "Plans": [
+          {
+            "Node Type": "Sort",
+            "Parent Relationship": "Outer",
+            "Parallel Aware": false,
+            "Async Capable": false,
+            "Startup Cost": 146.11,
+            "Total Cost": 148.61,
+            "Plan Rows": 1000,
+            "Plan Width": 16,
+            "Sort Key": [
+              "((embedding <-> '[1,3,11,110,62,22,4,0,43,21,22,18,6,28,64,9,11,1,0,0,1,40,101,21,20,2,4,2,2,9,18,35,1,1,7,25,108,116,63,2,0,0,11,74,40,101,116,3,33,1,1,11,14,18,116,116,68,12,5,4,2,2,9,102,17,3,10,18,8,15,67,63,15,0,14,116,80,0,2,22,96,37,28,88,43,1,4,18,116,51,5,11,32,14,8,23,44,17,12,9,0,0,19,37,85,18,16,104,22,6,2,26,12,58,67,82,25,12,2,2,25,18,8,2,19,42,48,11]'::vector))"
+            ],
+            "Plans": [
+              {
+                "Node Type": "Seq Scan",
+                "Parent Relationship": "Outer",
+                "Parallel Aware": false,
+                "Async Capable": false,
+                "Relation Name": "sift",
+                "Alias": "sift",
+                "Startup Cost": 0.0,
+                "Total Cost": 124.5,
+                "Plan Rows": 1000,
+                "Plan Width": 16
+              }
+            ]
+          }
+        ]
+      },
+      "hypothetical_plan": {
+        "Node Type": "Limit",
+        "Parallel Aware": false,
+        "Async Capable": false,
+        "Startup Cost": 146.11,
+        "Total Cost": 146.13,
+        "Plan Rows": 10,
+        "Plan Width": 16,
+        "Plans": [
+          {
+            "Node Type": "Sort",
+            "Parent Relationship": "Outer",
+            "Parallel Aware": false,
+            "Async Capable": false,
+            "Startup Cost": 146.11,
+            "Total Cost": 148.61,
+            "Plan Rows": 1000,
+            "Plan Width": 16,
+            "Sort Key": [
+              "((embedding <-> '[1,3,11,110,62,22,4,0,43,21,22,18,6,28,64,9,11,1,0,0,1,40,101,21,20,2,4,2,2,9,18,35,1,1,7,25,108,116,63,2,0,0,11,74,40,101,116,3,33,1,1,11,14,18,116,116,68,12,5,4,2,2,9,102,17,3,10,18,8,15,67,63,15,0,14,116,80,0,2,22,96,37,28,88,43,1,4,18,116,51,5,11,32,14,8,23,44,17,12,9,0,0,19,37,85,18,16,104,22,6,2,26,12,58,67,82,25,12,2,2,25,18,8,2,19,42,48,11]'::vector))"
+            ],
+            "Plans": [
+              {
+                "Node Type": "Seq Scan",
+                "Parent Relationship": "Outer",
+                "Parallel Aware": false,
+                "Async Capable": false,
+                "Relation Name": "sift",
+                "Alias": "sift",
+                "Startup Cost": 0.0,
+                "Total Cost": 124.5,
+                "Plan Rows": 1000,
+                "Plan Width": 16
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "baselines": [
+    {
+      "dataset": "sift-128-euclidean",
+      "filter_name": "all",
+      "limit": 10,
+      "plan": {
+        "Node Type": "Limit",
+        "Parallel Aware": false,
+        "Async Capable": false,
+        "Startup Cost": 146.11,
+        "Total Cost": 146.13,
+        "Plan Rows": 10,
+        "Plan Width": 16,
+        "Plans": [
+          {
+            "Node Type": "Sort",
+            "Parent Relationship": "Outer",
+            "Parallel Aware": false,
+            "Async Capable": false,
+            "Startup Cost": 146.11,
+            "Total Cost": 148.61,
+            "Plan Rows": 1000,
+            "Plan Width": 16,
+            "Sort Key": [
+              "((embedding <-> '[1,3,11,110,62,22,4,0,43,21,22,18,6,28,64,9,11,1,0,0,1,40,101,21,20,2,4,2,2,9,18,35,1,1,7,25,108,116,63,2,0,0,11,74,40,101,116,3,33,1,1,11,14,18,116,116,68,12,5,4,2,2,9,102,17,3,10,18,8,15,67,63,15,0,14,116,80,0,2,22,96,37,28,88,43,1,4,18,116,51,5,11,32,14,8,23,44,17,12,9,0,0,19,37,85,18,16,104,22,6,2,26,12,58,67,82,25,12,2,2,25,18,8,2,19,42,48,11]'::vector))"
+            ],
+            "Plans": [
+              {
+                "Node Type": "Seq Scan",
+                "Parent Relationship": "Outer",
+                "Parallel Aware": false,
+                "Async Capable": false,
+                "Relation Name": "sift",
+                "Alias": "sift",
+                "Startup Cost": 0.0,
+                "Total Cost": 124.5,
+                "Plan Rows": 1000,
+                "Plan Width": 16
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

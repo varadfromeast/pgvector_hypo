@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lesson 1 — The IVFFlat mental model</title>
+<style>
+:root{--ink:#152033;--muted:#5d6675;--paper:#fbfaf6;--card:#fff;--blue:#2256a3;--orange:#d77623;--line:#ded9ce;--good:#176b3a;--bad:#9d2b2b}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.62 ui-sans-serif,system-ui,sans-serif}
+main{max-width:820px;margin:auto;padding:54px 24px 90px}h1,h2{font-family:ui-serif,Georgia,serif}h1{font-size:42px;line-height:1.08;margin:0 0 12px}h2{margin-top:40px;font-size:26px}
+.eyebrow{color:var(--orange);font-weight:750;text-transform:uppercase;letter-spacing:.08em;font-size:12px}.lede{font-size:20px;color:var(--muted)}
+.diagram{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;align-items:center;margin:26px 0}.box{background:var(--card);border:1px solid var(--line);padding:13px 7px;text-align:center;border-radius:8px;font-size:13px;font-weight:700}.arrow{text-align:center;color:var(--orange)}
+.callout{background:#edf4ff;border-left:5px solid var(--blue);padding:17px 20px;margin:26px 0}.compare{display:grid;grid-template-columns:1fr 1fr;gap:16px}.card{background:var(--card);border:1px solid var(--line);padding:18px;border-radius:10px}
+code{background:#efede6;padding:.1em .3em;border-radius:3px}button{display:block;width:100%;text-align:left;background:#fff;border:1px solid var(--line);border-radius:7px;padding:11px 13px;margin:8px 0;font:inherit;cursor:pointer}button:hover{border-color:var(--blue)}.feedback{font-weight:700;min-height:1.6em}.good{color:var(--good)}.bad{color:var(--bad)}a{color:var(--blue)}
+@media(max-width:680px){.diagram{grid-template-columns:1fr}.arrow{transform:rotate(90deg)}.compare{grid-template-columns:1fr}h1{font-size:35px}}
+</style>
+</head>
+<body><main>
+<div class="eyebrow">Lesson 1 · about 8 minutes</div>
+<h1>The one idea behind IVFFlat</h1>
+<p class="lede">Your first blog-worthy explanation: IVFFlat avoids comparing the query with every row by first asking which neighborhoods are worth searching.</p>
+
+<h2>Start with the expensive baseline</h2>
+<p>Suppose a table has one million embeddings. Exact search computes a distance from the query to every eligible embedding, sorts or selects the smallest distances, and returns the top <em>k</em>. The result is exact, but the work grows with the table.</p>
+<p>IVFFlat adds a coarse map. During the build, k-means learns representative centers. Each center owns a <strong>list</strong>, and each row is placed in the list for its nearest center.</p>
+
+<div class="diagram" aria-label="IVFFlat flow">
+<div class="box">Train centers</div><div class="arrow">→</div><div class="box">Assign rows to lists</div><div class="arrow">→</div><div class="box">Persist the index</div>
+</div>
+<div class="diagram" aria-label="IVFFlat query flow">
+<div class="box">Receive query</div><div class="arrow">→</div><div class="box">Choose nearby lists</div><div class="arrow">→</div><div class="box">Rank their entries</div>
+</div>
+
+<div class="callout"><strong>The useful sentence:</strong> IVFFlat is a two-stage nearest-neighbor search: coarse distance chooses neighborhoods; fine distance ranks the rows inside those neighborhoods.</div>
+
+<h2>Why it is called IVFFlat</h2>
+<p><strong>IVF</strong> means inverted file: the index maps each learned center to the entries assigned to its list. <strong>Flat</strong> means that once a list is chosen, its entries are compared directly using the opclass distance—there is no graph or another hierarchy inside that list.</p>
+
+<h2><code>lists</code> and <code>probes</code> do different jobs</h2>
+<div class="compare">
+<div class="card"><strong><code>lists</code></strong><br>Build-time partition count. More lists means smaller neighborhoods, but training, metadata, and sparse/empty-list risks change. It is fixed in the index definition.</div>
+<div class="card"><strong><code>probes</code></strong><br>Query/session search breadth. More probes visits more neighborhoods, performs more work, and usually improves recall. It can change between queries.</div>
+</div>
+<p>If there are 100 lists and <code>probes = 5</code>, the initial scan visits the five centers closest to the query. It does <em>not</em> mean “inspect 5% of the rows exactly”: lists can have unequal populations.</p>
+
+<h2>Where “approximate” enters</h2>
+<p>A true nearest neighbor can sit just across a cluster boundary. If its list is not probed, it never becomes a candidate. That is the source of lost recall. Increasing probes reduces this risk by widening the searched neighborhood.</p>
+<p>With probes reaching the number of lists, all lists are visited. At that point the search breadth is exhaustive over indexed entries, but PostgreSQL may decide the index path is too expensive and choose a sequential plan instead. “Can search every list” and “planner will use the index” are separate claims.</p>
+
+<h2>Types and distances are plug-ins to the same skeleton</h2>
+<p>The build/search skeleton stays the same, but the selected <strong>operator class</strong> supplies the storage type and distance behavior. In this repository’s supported matrix:</p>
+<ul>
+<li><code>vector</code>: 32-bit float components; up to 2,000 IVFFlat dimensions.</li>
+<li><code>halfvec</code>: 16-bit float components; up to 4,000 dimensions and smaller entries.</li>
+<li><code>bit</code>: packed binary signatures; up to 64,000 bits for Hamming search.</li>
+</ul>
+<p>L2 uses <code>&lt;-&gt;</code>, negative inner product uses <code>&lt;#&gt;</code>, cosine distance uses <code>&lt;=&gt;</code>, and Hamming distance uses <code>&lt;~&gt;</code>. The operator in the query must match the index’s operator family.</p>
+<p>Two edge rules already matter: NULL values are not indexed; cosine also excludes zero vectors because their direction cannot be normalized. Hamming does no normalization, so an all-zero bit signature is valid.</p>
+
+<h2>Retrieval check</h2>
+<p>Do this without scrolling upward: a table has 200 lists, and a query probes 10. What is the most accurate interpretation?</p>
+<div id="quiz">
+<button onclick="answer(false)">Exactly ten percent of table rows are compared.</button>
+<button onclick="answer(true)">The ten nearest list centers are selected, then entries in those lists are compared.</button>
+<button onclick="answer(false)">Ten vectors are selected before any distance calculation.</button>
+</div>
+<p id="feedback" class="feedback"></p>
+
+<h2>How the 17 issues fit from here</h2>
+<p>Issues #2–#5 deepen the type/distance layer you just met. Issues #6–#12 explain which SQL definitions and queries can produce a PostgreSQL index path. Issue #1 explains pages and planner cost. Issue #13 proves a hypothetical path cannot reach execution. Issues #14–#17 prove and publish compatibility. The detailed map is in the <a href="../reference/ivfflat-field-guide.html">field guide</a>.</p>
+
+<p><strong>Primary reading:</strong> the official <a href="https://github.com/pgvector/pgvector/blob/v0.8.5/README.md#ivfflat">pgvector v0.8.5 IVFFlat documentation</a>. For source-level grounding, follow with <a href="https://github.com/pgvector/pgvector/blob/v0.8.5/src/ivfbuild.c">the build implementation</a> and <a href="https://github.com/pgvector/pgvector/blob/v0.8.5/src/ivfscan.c">the scan implementation</a>.</p>
+<p class="lede">Reply with your own two- or three-sentence explanation of IVFFlat, plus any question that still feels fuzzy. I’ll give feedback and use it to choose the next lesson.</p>
+</main>
+<script>
+function answer(ok){const e=document.getElementById('feedback');e.className='feedback '+(ok?'good':'bad');e.textContent=ok?'Correct. Lists are neighborhoods, not equal-sized row samples.':'Not quite. Remember: probes counts selected list centers, not rows.'}
+</script>
+</body></html>
